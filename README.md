@@ -48,6 +48,11 @@ Script and instance arguments accept either the instance or a dotted path.
 
 ## Token use
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/tokens-dark.svg">
+  <img alt="Bar chart of tokens per category in one long session, before and after: about 2.4 million tokens before and about 1.2 million after" src="docs/images/tokens-light.svg" width="760">
+</picture>
+
 Measured on one long real working session with Roblox's Studio MCP: about 4,500 Studio calls and
 roughly 2.4 million tokens of Studio traffic. The same work through Studio Lite, estimated per item
 (tokens are approximate, about 4 characters each):
@@ -67,6 +72,11 @@ On top of that, every session saves about 25,000 tokens of tool descriptions onc
 Roblox Studio MCP is turned off (47 tools, about 106,000 characters, against 15 tools and about
 7,300 characters).
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/per-item-dark.svg">
+  <img alt="Two bar charts: tool descriptions 106,000 characters before vs 7,300 after; one screenshot about 1,650 tokens before vs about 450 after" src="docs/images/per-item-light.svg" width="760">
+</picture>
+
 What to expect by kind of session:
 
 | Session | Saving |
@@ -80,6 +90,11 @@ What to expect by kind of session:
 Most of an AI session's time goes into round trips: the model reads a result, thinks, and sends
 the next call. Studio Lite makes a session faster mainly by needing fewer of them, and by sending
 back less for the model to read each time. The Luau itself runs at the same speed in Studio.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/calls-dark.svg">
+  <img alt="Bar chart of calls per job: model import about 15 steps before vs 1 call after; play test 5 to 8 calls vs 1; undo by hand vs 1 call" src="docs/images/calls-light.svg" width="760">
+</picture>
 
 | Job | Before (Studio MCP) | After (Studio Lite) |
 |---|---|---|
@@ -166,6 +181,7 @@ take room in every session. Keep Studio's own MCP setting on.
 | `glb.py` | OBJ + MTL to GLB conversion. |
 | `prelude.luau`, `check.luau`, `qem.luau` | Luau run inside Studio: helpers, the pre-publish check, the mesh simplifier. |
 | `skills/` | The bundled Roblox Luau skills. |
+| `docs/charts.py` | Rebuilds the README charts in `docs/images/` (`python docs/charts.py`). |
 
 ## License
 
