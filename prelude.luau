@@ -1,5 +1,6 @@
 local HttpService = game:GetService("HttpService")
 local ScriptEditorService = game:GetService("ScriptEditorService")
+local __slEdits = {}
 
 local function path(value)
 	if typeof(value) == "Instance" then return value end
@@ -31,10 +32,14 @@ local function path(value)
 	return node
 end
 
-local function src(target)
+local function script(target)
 	local inst = path(target)
 	assert(inst and inst:IsA("LuaSourceContainer"), "not a script: " .. tostring(target))
 	return inst.Source, inst
+end
+
+local function src(target)
+	return (script(target))
 end
 
 local function lines(target, first, last)
@@ -88,7 +93,8 @@ local function grep(pattern, options)
 end
 
 local function edit(target, replacements)
-	local source, inst = src(target)
+	local source, inst = script(target)
+	local original = source
 	for index, pair in replacements do
 		local old, new, count = pair[1], pair[2], pair[3] or 1
 		local found, at = 0, 1
@@ -113,6 +119,10 @@ local function edit(target, replacements)
 	local okCompile, compiled, err = pcall(loadstring, source)
 	if okCompile and not compiled then error(inst.Name .. " would not compile: " .. tostring(err)) end
 	ScriptEditorService:UpdateSourceAsync(inst, function() return source end)
+	local id = HttpService:GenerateGUID(false)
+	_G.__slUndo = _G.__slUndo or {}
+	_G.__slUndo[id] = { inst = inst, path = inst:GetFullName(), old = original }
+	__slEdits[#__slEdits + 1] = { id = id, path = inst:GetFullName(), before = #original, after = #source }
 	return inst.Name .. ": " .. #replacements .. " edit(s) applied"
 end
 
@@ -168,6 +178,26 @@ end
 local function j(value)
 	local ok, text = pcall(HttpService.JSONEncode, HttpService, value)
 	return ok and text or tostring(value)
+end
+
+local function hash(text)
+	local data = buffer.fromstring(text)
+	local size = buffer.len(data)
+	local h1, h2 = 5381, 52711
+	local i = 0
+	while i + 4 <= size do
+		local word = buffer.readu32(data, i)
+		h1 = (h1 * 33 + word) % 4294967291
+		h2 = (h2 * 31 + word) % 4294967279
+		i += 4
+	end
+	while i < size do
+		local byte = buffer.readu8(data, i)
+		h1 = (h1 * 33 + byte) % 4294967291
+		h2 = (h2 * 31 + byte) % 4294967279
+		i += 1
+	end
+	return ("%x%x%x"):format(size, h1, h2)
 end
 
 local function count(target, className)

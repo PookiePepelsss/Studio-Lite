@@ -1,0 +1,298 @@
+"""Connection to Roblox's StudioMCP.exe, running Luau in Studio, and shared helpers."""
+
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DATA = os.path.join(os.path.expanduser("~"), ".studio-lite")
+PRELUDE = open(os.path.join(HERE, "prelude.luau"), encoding="utf-8").read()
+DEFAULT_CHARS = 6000
+CALL_TIMEOUT = 300
+RECONNECT_WAIT = 30
+UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+NOT_CONNECTED = re.compile(r"not connected|no roblox studio|studio_id|no studio|not found.*studio|disconnected", re.I)
+META_START = "<<SLMETA>>"
+META_END = "<<SLEND>>"
+HEADER = "local __slPack = table.pack(xpcall(function()"
+FOOTER = (
+    "end, function(e) return tostring(e) end))\n"
+    "local __slOut = {}\n"
+    "if __slPack[1] then for __i = 2, __slPack.n do __slOut[#__slOut + 1] = tostring(__slPack[__i]) end end\n"
+    f"return \"{META_START}\" .. j({{ ok = __slPack[1], err = (not __slPack[1]) and tostring(__slPack[2]) or nil, edits = __slEdits }}) .. \"{META_END}\" .. table.concat(__slOut, \"\\n\")"
+)
+PREFIX = PRELUDE + "\n" + HEADER + "\n"
+OFFSET = PREFIX.count("\n")
+
+
+def log(text):
+    sys.stderr.write(f"[studio-lite] {text}\n")
+    sys.stderr.flush()
+
+
+def config():
+    """~/.studio-lite/config.json, created with defaults on first use."""
+    os.makedirs(DATA, exist_ok=True)
+    path = os.path.join(DATA, "config.json")
+    defaults = {
+        "group_id": None,
+        "user_id": None,
+        "gui_allowlist": None,
+        "require_strict": True,
+        "no_comments": False,
+    }
+    if not os.path.exists(path):
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(defaults, handle, indent=2)
+        return defaults
+    try:
+        loaded = json.load(open(path, encoding="utf-8"))
+    except ValueError:
+        return defaults
+    return {**defaults, **loaded}
+
+
+def find_studio_mcp():
+    override = os.environ.get("STUDIO_MCP_EXE")
+    if override and os.path.exists(override):
+        return override
+    root = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Roblox", "Versions")
+    found = glob.glob(os.path.join(root, "*", "StudioMCP.exe"))
+    if not found:
+        raise RuntimeError("StudioMCP.exe not found under %LOCALAPPDATA%\\Roblox\\Versions; set STUDIO_MCP_EXE")
+    return max(found, key=os.path.getmtime)
+
+
+def text_of(result):
+    return "\n".join(part.get("text", "") for part in result.get("content", []) if part.get("type") == "text")
+
+
+def text_result(text, error=False, limit=DEFAULT_CHARS):
+    return {"content": [{"type": "text", "text": cap(text, limit)}], "isError": bool(error)}
+
+
+def cap(text, limit):
+    if limit is None or limit <= 0 or len(text) <= limit:
+        return text
+    head = text[: int(limit * 0.8)]
+    tail = text[-int(limit * 0.2):]
+    return f"{head}\n... [{len(text) - len(head) - len(tail)} chars cut; pass max_chars to see more] ...\n{tail}"
+
+
+def clean(text):
+    return re.sub(r"(?:sabuiltin_\S*?:\d+: )+", "", text)
+
+
+def renumber(text):
+    """Turns line numbers inside the wrapped chunk back into the caller's own line numbers."""
+    def shift(match):
+        return f"line {int(next(g for g in match.groups() if g)) - OFFSET}"
+
+    return re.sub(r"Script 'AssistantCommand', Line (\d+)|AssistantCommand:(\d+)|\[string \"[^\"]*\"\]:(\d+)", shift, text)
+
+
+def collapse_runs(text):
+    out = []
+    for line in text.split("\n"):
+        if out and out[-1][0] == line:
+            out[-1][1] += 1
+        else:
+            out.append([line, 1])
+    return "\n".join(line if n == 1 else f"{line}  (x{n})" for line, n in out)
+
+
+def long_string(text):
+    """A Luau long-bracket literal that can hold text unchanged."""
+    level = 0
+    while f"]{'=' * level}]" in text:
+        level += 1
+    return f"[{'=' * level}[\n{text}]{'=' * level}]"
+
+
+class Studio:
+    """Client side of one StudioMCP.exe child process, with reconnects."""
+
+    def __init__(self):
+        self.proc = None
+        self.next_id = 0
+        self.pending = {}
+        self.lock = threading.Lock()
+        self.start_lock = threading.Lock()
+        self.studio_id = None
+
+    def alive(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def start(self):
+        with self.start_lock:
+            if self.alive():
+                return
+            exe = find_studio_mcp()
+            self.proc = subprocess.Popen([exe], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8", bufsize=1)
+            threading.Thread(target=self._read, args=(self.proc,), daemon=True).start()
+            reply = self._request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "studio-lite", "version": "2.0"}}, 60)
+            if "error" in reply:
+                raise RuntimeError(f"StudioMCP initialize failed: {reply['error']}")
+            self._notify("notifications/initialized")
+            log(f"started {exe}")
+
+    def _read(self, proc):
+        for line in proc.stdout:
+            try:
+                message = json.loads(line)
+            except ValueError:
+                continue
+            waiter = self.pending.get(message.get("id"))
+            if waiter:
+                waiter["reply"] = message
+                waiter["event"].set()
+
+    def _notify(self, method, params=None):
+        body = {"jsonrpc": "2.0", "method": method}
+        if params is not None:
+            body["params"] = params
+        with self.lock:
+            self.proc.stdin.write(json.dumps(body) + "\n")
+            self.proc.stdin.flush()
+
+    def _request(self, method, params, timeout):
+        with self.lock:
+            self.next_id += 1
+            msg_id = self.next_id
+            waiter = {"event": threading.Event(), "reply": None}
+            self.pending[msg_id] = waiter
+            try:
+                self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": msg_id, "method": method, "params": params}) + "\n")
+                self.proc.stdin.flush()
+            except OSError as error:
+                self.pending.pop(msg_id, None)
+                return {"error": {"message": f"StudioMCP pipe closed: {error}"}}
+        try:
+            if not waiter["event"].wait(timeout):
+                return {"error": {"message": f"StudioMCP did not answer {method} within {timeout}s"}}
+            return waiter["reply"]
+        finally:
+            self.pending.pop(msg_id, None)
+
+    def raw_call(self, name, arguments, timeout=CALL_TIMEOUT):
+        self.start()
+        reply = self._request("tools/call", {"name": name, "arguments": arguments}, timeout)
+        if "error" in reply:
+            if not self.alive():
+                self.start()
+                reply = self._request("tools/call", {"name": name, "arguments": arguments}, timeout)
+            if "error" in reply:
+                return {"content": [{"type": "text", "text": f"StudioMCP error: {reply['error'].get('message')}"}], "isError": True}
+        return reply.get("result", {"content": [], "isError": True})
+
+    def tools(self):
+        self.start()
+        return self._request("tools/list", {}, 60).get("result", {}).get("tools", [])
+
+    def list_ids(self):
+        listing = text_of(self.raw_call("list_roblox_studios", {}))
+        return list(dict.fromkeys(UUID.findall(listing))), listing
+
+    def pick(self, wanted=None, refresh=False):
+        if wanted:
+            return wanted
+        if self.studio_id and not refresh:
+            return self.studio_id
+        deadline = time.time() + RECONNECT_WAIT
+        while True:
+            ids, listing = self.list_ids()
+            if self.studio_id in ids:
+                return self.studio_id
+            if len(ids) == 1:
+                self.studio_id = ids[0]
+                return ids[0]
+            if len(ids) > 1:
+                raise RuntimeError("Several Studios are open; pass studio_id. Listing:\n" + listing[:1500])
+            if time.time() > deadline:
+                raise RuntimeError("No Roblox Studio connected after 30 s. Open Studio and check its MCP setting is on.\n" + listing[:300])
+            time.sleep(2)
+
+    def call(self, name, arguments, studio_id=None, timeout=CALL_TIMEOUT):
+        """Calls a StudioMCP tool for the chosen Studio, finding it again if Studio reconnected."""
+        explicit = studio_id
+        args = dict(arguments)
+        if name != "list_roblox_studios":
+            args["studio_id"] = self.pick(explicit)
+        result = self.raw_call(name, args, timeout)
+        if result.get("isError") and not explicit and name != "list_roblox_studios" and NOT_CONNECTED.search(text_of(result)):
+            args["studio_id"] = self.pick(refresh=True)
+            result = self.raw_call(name, args, timeout)
+        return result
+
+
+studio = Studio()
+
+
+def run_luau(code, datamodel="Edit", studio_id=None, helpers=True, exact=False):
+    """Runs Luau; returns (ok, text, edits). With helpers, every returned value is reported and edit() calls are collected.
+    exact=True returns the body untouched (no folding or renumbering), for data rather than people."""
+    if not helpers:
+        result = studio.call("execute_luau", {"code": code, "datamodel_type": datamodel}, studio_id)
+        return not result.get("isError"), clean(text_of(result)), []
+    full = PREFIX + code + "\n" + FOOTER
+    result = studio.call("execute_luau", {"code": full, "datamodel_type": datamodel}, studio_id)
+    text = clean(text_of(result))
+    start, end = text.find(META_START), text.find(META_END)
+    if start == -1 or end == -1:
+        return False, collapse_runs(renumber(text)), []
+    try:
+        meta = json.loads(text[start + len(META_START) : end])
+    except ValueError:
+        meta = {"ok": False, "err": "could not read the result"}
+    body = text[end + len(META_END) :]
+    edits = meta.get("edits") or []
+    if not meta.get("ok"):
+        return False, collapse_runs(renumber(meta.get("err") or "error")), edits
+    return True, body if exact else collapse_runs(renumber(body)), edits
+
+
+def run_json(code, studio_id=None, datamodel="Edit"):
+    """Runs helper Luau whose result is j(value) and decodes it exactly."""
+    ok, text, _ = run_luau(code, datamodel=datamodel, studio_id=studio_id, exact=True)
+    if not ok:
+        raise RuntimeError(text[:500])
+    return json.loads(text)
+
+
+def place_key(studio_id=None):
+    ok, text, _ = run_luau('return game.Name .. "|" .. tostring(game.PlaceId)', studio_id=studio_id, helpers=False)
+    name = text.strip() if ok and text.strip() else "unknown"
+    return re.sub(r"[^A-Za-z0-9 _.|()-]", "_", name).replace("|", "_")
+
+
+def fetch_string(expression, studio_id=None, chunk=30000):
+    """Reads a long Luau string expression from Studio in chunks (no token cost: it stays in this process)."""
+    parts = []
+    first = 1
+    while True:
+        code = f"local __v = ({expression}) if type(__v) ~= 'string' then return j(false) end return j(__v:sub({first}, {first + chunk - 1}))"
+        piece = run_json(code, studio_id)
+        if piece is False:
+            return None
+        parts.append(piece)
+        if len(piece) < chunk:
+            return "".join(parts)
+        first += chunk
+
+
+def send_string(name, value, studio_id=None, chunk=40000):
+    """Stores a long string in Studio's _G.__slBuffer[name] in chunks, for code that needs it."""
+    ok, text, _ = run_luau(f"_G.__slBuffer = _G.__slBuffer or {{}} _G.__slBuffer[{json.dumps(name)}] = {{}} return 'ok'", studio_id=studio_id, helpers=False)
+    if not ok:
+        raise RuntimeError(text)
+    for at in range(0, len(value), chunk):
+        piece = value[at : at + chunk]
+        ok, text, _ = run_luau(f"table.insert(_G.__slBuffer[{json.dumps(name)}], {long_string(piece)}) return 'ok'", studio_id=studio_id, helpers=False)
+        if not ok:
+            raise RuntimeError(text)
+    return f"table.concat(_G.__slBuffer[{json.dumps(name)}])"
