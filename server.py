@@ -168,6 +168,17 @@ def renumber(text):
     return re.sub(r"Script 'AssistantCommand', Line (\d+)|AssistantCommand:(\d+)|\[string \"[^\"]*\"\]:(\d+)", shift, text)
 
 
+def collapse_runs(text):
+    """Folds runs of identical consecutive lines into one line with a count."""
+    out = []
+    for line in text.split("\n"):
+        if out and out[-1][0] == line:
+            out[-1][1] += 1
+        else:
+            out.append([line, 1])
+    return "\n".join(line if n == 1 else f"{line}  (x{n})" for line, n in out)
+
+
 def with_studio(arguments, call):
     """Runs call(studio_id); if Studio reconnected under a new id, refreshes once and retries."""
     studio_id = studio.pick_studio(arguments.get("studio_id"))
@@ -187,7 +198,7 @@ def tool_run(arguments):
     result = with_studio(arguments, lambda sid: studio.call("execute_luau", {"code": full, "datamodel_type": datamodel, "studio_id": sid}))
     text = re.sub(r"(?:sabuiltin_\S*?:\d+: )+", "", text_of(result))
     if not raw:
-        text = renumber(text)
+        text = collapse_runs(renumber(text))
     return {"content": [{"type": "text", "text": cap(text, arguments.get("max_chars", DEFAULT_CHARS))}], "isError": bool(result.get("isError"))}
 
 
@@ -197,9 +208,39 @@ def tool_play(arguments):
     return {"content": [{"type": "text", "text": text_of(result)[:500]}], "isError": bool(result.get("isError"))}
 
 
+console_seen = {}
+STACK_NOISE = re.compile(r"^(Stack Begin|Stack End|Script '[^']*', Line \d+.*|line \d+)$")
+
+
+def unseen(key, lines):
+    """Lines after the ones returned last time for this Studio; all of them if the log was cleared."""
+    previous = console_seen.get(key)
+    console_seen[key] = lines
+    if not previous:
+        return lines, False
+    if lines[: len(previous)] == previous:
+        return lines[len(previous):], True
+    tail = previous[-3:]
+    for start in range(len(lines) - len(tail), -1, -1):
+        if lines[start : start + len(tail)] == tail:
+            return lines[start + len(tail):], True
+    return lines, False
+
+
 def tool_console(arguments):
-    result = with_studio(arguments, lambda sid: studio.call("get_console_output", {"studio_id": sid}))
+    sid_box = {}
+
+    def call(sid):
+        sid_box["sid"] = sid
+        return studio.call("get_console_output", {"studio_id": sid})
+
+    result = with_studio(arguments, call)
     lines = renumber(re.sub(r"(?:sabuiltin_\S*?:\d+: )+", "", text_of(result))).splitlines()
+    fresh, partial = unseen(sid_box.get("sid"), lines)
+    if not arguments.get("all"):
+        lines = fresh
+    if not arguments.get("keep_stack"):
+        lines = [line for line in lines if not STACK_NOISE.match(line.strip())]
     pattern = arguments.get("filter")
     if pattern:
         needle = pattern.lower()
@@ -216,12 +257,13 @@ def tool_console(arguments):
     collapsed = [line if counts[line] == 1 else f"{line}  (x{counts[line]})" for line in order]
     last = int(arguments.get("last", 80))
     shown = collapsed[-last:]
-    header = f"{len(lines)} lines, {len(order)} distinct" + (f", showing last {len(shown)}" if len(shown) < len(collapsed) else "")
+    scope = "new since last read" if partial and not arguments.get("all") else "whole log"
+    header = f"{len(lines)} lines ({scope}), {len(order)} distinct" + (f", showing last {len(shown)}" if len(shown) < len(collapsed) else "")
     return {"content": [{"type": "text", "text": header + "\n" + "\n".join(shown)}], "isError": bool(result.get("isError"))}
 
 
-def shrink(part, width):
-    """Downscales a base64 image so it costs fewer tokens; returns the part unchanged if it can't."""
+def shrink(part, width, crop=None):
+    """Crops (fractions 0-1 of the image) and downscales a base64 image so it costs fewer tokens; returns the part unchanged if it can't."""
     try:
         import base64
         import io
@@ -229,8 +271,14 @@ def shrink(part, width):
         from PIL import Image
 
         image = Image.open(io.BytesIO(base64.b64decode(part["data"]))).convert("RGB")
-        if image.width <= width:
-            return part
+        if crop and len(crop) == 4:
+            x0, y0, x1, y1 = (min(max(float(v), 0.0), 1.0) for v in crop)
+            if x1 > x0 and y1 > y0:
+                image = image.crop((round(x0 * image.width), round(y0 * image.height), round(x1 * image.width), round(y1 * image.height)))
+        if width <= 0 or image.width <= width:
+            buffer = io.BytesIO()
+            image.save(buffer, "JPEG", quality=82)
+            return {"type": "image", "mimeType": "image/jpeg", "data": base64.b64encode(buffer.getvalue()).decode()}
         height = max(1, round(image.height * width / image.width))
         buffer = io.BytesIO()
         image.resize((width, height), Image.LANCZOS).save(buffer, "JPEG", quality=82)
@@ -251,9 +299,10 @@ def tool_shot(arguments):
 
     result = with_studio(arguments, call)
     width = int(arguments.get("width", 800))
-    if width > 0:
+    crop = arguments.get("crop")
+    if width > 0 or crop:
         result = dict(result)
-        result["content"] = [shrink(part, width) if part.get("type") == "image" else part for part in result.get("content", [])]
+        result["content"] = [shrink(part, width, crop) if part.get("type") == "image" else part for part in result.get("content", [])]
     return result
 
 
@@ -292,6 +341,7 @@ def tool_skill(arguments):
         return {"content": [{"type": "text", "text": f"no file {arguments.get('file')} in {name}; call skill with only name to see its files listed in SKILL.md, or with no name for the full list"}], "isError": True}
     text = open(target, encoding="utf-8").read()
     if os.path.basename(target) == "SKILL.md":
+        text = re.sub(r"\A---\n.*?\n---\n+", "", text.replace("\r\n", "\n"), flags=re.S)
         text = text.replace("Base directory for this skill", "Skill folder")
         text += f"\n\n[studio-lite: read this skill's other files with skill(name=\"{name}\", file=\"references/<file>.md\") etc.]"
     return {"content": [{"type": "text", "text": cap(text, arguments.get("max_chars", 30000))}], "isError": False}
@@ -355,18 +405,19 @@ TOOLS = [
     },
     {
         "name": "console",
-        "description": "Studio output with repeated lines collapsed (shown as xN). Optional case-insensitive filter, errors_only, last N distinct lines (default 80).",
-        "inputSchema": {"type": "object", "properties": {"filter": {"type": "string"}, "errors_only": {"type": "boolean"}, "last": {"type": "integer"}, "studio_id": STUDIO_ID}},
+        "description": "Studio output: only lines new since the last console read (all=true for the whole log), repeats collapsed (xN), stack-trace filler dropped (keep_stack=true to keep). Optional case-insensitive filter, errors_only, last N distinct lines (default 80).",
+        "inputSchema": {"type": "object", "properties": {"filter": {"type": "string"}, "errors_only": {"type": "boolean"}, "last": {"type": "integer"}, "all": {"type": "boolean"}, "keep_stack": {"type": "boolean"}, "studio_id": STUDIO_ID}},
     },
     {
         "name": "shot",
-        "description": "Screenshot of the Studio viewport, optionally from camera [x,y,z] looking at target [x,y,z]. Shrunk to `width` px (default 800, 0 = full size) to save tokens.",
+        "description": "Screenshot of the Studio viewport, optionally from camera [x,y,z] looking at target [x,y,z]. Shrunk to `width` px (default 800, 0 = full size) to save tokens. crop=[x0,y0,x1,y1] (fractions 0-1) keeps only that area, a cheap close-up.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "camera": {"type": "array", "items": {"type": "number"}},
                 "target": {"type": "array", "items": {"type": "number"}},
                 "width": {"type": "integer"},
+                "crop": {"type": "array", "items": {"type": "number"}},
                 "name": {"type": "string"},
                 "studio_id": STUDIO_ID,
             },
