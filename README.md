@@ -48,19 +48,50 @@ Script and instance arguments accept either the instance or a dotted path.
 
 ## Token use
 
-Measured on one long working session (about 4,500 Studio calls, roughly 2.4 million tokens of
-Studio traffic), the token savings alone come to about 35-40%, before counting the calls that
-`test`, `import_model`, `optimize` and `search` replace:
+Measured on one long real working session with Roblox's Studio MCP: about 4,500 Studio calls and
+roughly 2.4 million tokens of Studio traffic. The same work through Studio Lite, estimated per item
+(tokens are approximate, about 4 characters each):
 
-| | Studio MCP | Studio Lite |
+| Where the tokens go | Before (Studio MCP) | After (Studio Lite) | Saved |
+|---|---|---|---|
+| Screenshots (477) | ~790,000 | ~215,000 | ~575,000 |
+| Luau code sent (2,728 scripts) | ~670,000 | ~500,000-570,000 | ~100,000-170,000 |
+| Script reads and console output | ~250,000 | ~130,000 | ~120,000 |
+| Play tests (~100, 5-8 calls each before) | ~300,000 | ~50,000-150,000 | ~150,000-250,000 |
+| Model imports and mesh optimizing | ~200,000 | ~50,000-100,000 | ~100,000-150,000 |
+| Code searches | ~80,000 | ~30,000 | ~50,000 |
+| Other Studio results | ~110,000 | ~110,000 | none |
+| **Session total** | **~2,400,000** | **~1,100,000-1,300,000** | **~45-50%** |
+
+On top of that, every session saves about 25,000 tokens of tool descriptions once your client's own
+Roblox Studio MCP is turned off (47 tools, about 106,000 characters, against 15 tools and about
+7,300 characters).
+
+What to expect by kind of session:
+
+| Session | Saving |
+|---|---|
+| A short task (a few edits and a play test) | about a third |
+| A long build or debugging session | about half |
+| Screenshot-heavy model and visual work | the most: each screenshot costs about a quarter |
+
+## Speed
+
+Most of an AI session's time goes into round trips: the model reads a result, thinks, and sends
+the next call. Studio Lite makes a session faster mainly by needing fewer of them, and by sending
+back less for the model to read each time. The Luau itself runs at the same speed in Studio.
+
+| Job | Before (Studio MCP) | After (Studio Lite) |
 |---|---|---|
-| Tool descriptions | about 106,000 characters (47 tools) | about 7,300 (15 tools) |
-| Screenshots | about 1,650 tokens each | about 450 each |
-| A play test | 5-8 calls | 1 |
-| A model import | about 15 steps | 1 |
-| Helper code in scripts | retyped every call | built in |
-| Big reads | full text | capped, repeated lines folded |
-| Console | whole log every time | only new lines, stack filler dropped |
+| A play test (start, wait, check server and client, read console, stop) | 5-8 calls, each a model turn | 1 call, about 8 seconds |
+| Importing a model zip as a block | about 15 steps over several minutes | 1 call, about 15 seconds |
+| Searching all scripts | a Studio round trip every search | about 0.3 seconds from the local mirror (first sync about 14 seconds) |
+| Optimizing a mesh | pasting about 8 KB of code, then checking | 1 call |
+| Undoing a bad edit | rewriting the script by hand | 1 call |
+| Each ordinary call | full-size results | smaller results, so the model reads and answers sooner |
+
+The cost is small: about a millisecond of extra work per call to pass messages through, and the
+first call of a session starts `StudioMCP.exe` (about a second).
 
 ## Configuration
 
