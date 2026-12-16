@@ -33,96 +33,6 @@ You need Windows, Roblox Studio and Python 3.10 or newer. Nothing else to instal
 - **Models:** `import_model` (zip to block in one call), `optimize` (fewer triangles, same shape)
 - **More:** `skill` (Roblox Luau skills), `call` and `schema` (any other Studio MCP tool)
 
-<details>
-<summary>What each tool does</summary>
-
-| Tool | What it does |
-|---|---|
-| `run` | Runs Luau in Studio with a helper library (below). Every returned value is shown, output is capped at 6,000 characters (`max_chars`), runs of identical lines are folded, and error line numbers point at your own code. |
-| `play` | Starts or stops Play mode. |
-| `console` | Only the Studio output that is new since the last read (`all` for the whole log), repeats collapsed, stack-trace filler dropped. `filter`, `errors_only`. |
-| `shot` | A viewport screenshot, shrunk to 800 px (about 450 image tokens instead of about 1,650; `width: 0` for full size). `crop: [x0, y0, x1, y1]` (fractions) for a cheap close-up. |
-| `test` | A whole play test in one call: start Play, wait for the player, run `server` and `client` Luau, wait, report the new console lines, stop Play. |
-| `check` | Pre-publish check of the scripts edited this session (or `paths`, or a `root`): compiles, `--!strict`, deprecated APIs, comment lines, and GUI names against your GUI allow list. |
-| `changes` | Every script changed with `edit()`, newest last. |
-| `undo` | Restores the script from before the last edit (`steps`, or `id` from `changes`). The previous text of every edit is saved on your PC, so undo works even after Studio restarts. Refuses when later edits to the same script would be lost, unless `force`. |
-| `sync` | Mirrors the game's own scripts to `~/.studio-lite/sync/<place>`; after the first run only changed scripts are fetched. |
-| `search` | Searches that mirror on your PC (plain text or `regex`, `within` a path), syncing changed scripts first. |
-| `optimize` | Reduces a MeshPart's triangles while keeping its shape (quadric edge collapse, max surface shift `max_error`, default 0.15% of its size), uploads the new mesh and applies it to every part using the same mesh. `dry_run` reports the result without changing anything. |
-| `import_model` | Turns an OBJ + MTL zip or folder into a block's new look: one part per material with the exact MTL colours, uploaded, fitted to the block's old visible size, old visible meshes replaced, shadows off on small parts, the largest part solid (or `solid`), `yaw` to turn it, `copy` for a Workspace copy. |
-| `skill` | The bundled Roblox Luau skills, loaded on demand. |
-| `call` | Any other Studio MCP tool by name (asset inserts, keyboard and mouse input...). `studio_id` is filled in. |
-| `schema` | The arguments of one Studio MCP tool, for `call`. |
-
-</details>
-
-<details>
-<summary>Helpers inside <code>run</code></summary>
-
-| Helper | Returns |
-|---|---|
-| `path("ServerScriptService.X.Y")` | The instance. Names containing dots work (`...Root.0`). |
-| `src(script)` | Source text. |
-| `lines(script, first, last)` | Numbered lines (default 80). |
-| `grep(text, {lua = bool, root = path, limit = 60, width = 140})` | `path:line text` across the game's own scripts (skips `rbxts_include`, TopbarPlus and Cmdr). |
-| `edit(script, {{old, new[, count]}, ...})` | Exact replacements, each checked to match `count` times (default 1), compile-checked, then written with `UpdateSourceAsync` and saved for `undo`. Nothing is written if any check fails. |
-| `bounds(model[, relativeToPart])` | Visible size, min and max. |
-| `tree(instance, depth = 2, limit = 200)` | Compact child listing with sizes and values. |
-| `count(instance, className)` | Number of descendants (of a class). |
-| `hash(text)` | A short fingerprint of a string. |
-| `j(value)` | JSON text. |
-
-Script and instance arguments accept either the instance or a dotted path.
-
-</details>
-
-## Examples
-
-**Editing a script.** Through Roblox's Studio MCP, a safe edit means sending code like this every time:
-
-```lua
-local ScriptEditorService = game:GetService("ScriptEditorService")
-local target = game.ServerScriptService.Shop
-local source = target.Source
-local old = "local PRICE = 100"
-local first, last = source:find(old, 1, true)
-assert(first, "text not found")
-assert(not source:find(old, last + 1, true), "text found more than once")
-local updated = source:sub(1, first - 1) .. "local PRICE = 150" .. source:sub(last + 1)
-local compiled, err = loadstring(updated)
-assert(compiled, err)
-ScriptEditorService:UpdateSourceAsync(target, function()
-	return updated
-end)
-return "edited"
-```
-
-With Studio Lite it is one line, checked the same way and saved for `undo`:
-
-```lua
-return edit("ServerScriptService.Shop", {{"local PRICE = 100", "local PRICE = 150"}})
-```
-
-**A play test.** One `test` call with `server = "return #game.Players:GetPlayers()"` and
-`client = "return game.Players.LocalPlayer ~= nil"` returns, about 8 seconds later:
-
-```text
-Play started, player joined.
-[server] 1
-[client] true
-[console] 1 new lines, 1 distinct:
-<one new line from your game's output>
-Play stopped.
-```
-
-Before, the same check took 5-8 separate calls: start Play, poll until the player joined, run the
-server check, run the client check, read the whole console, stop Play.
-
-**Importing a model.** `import_model` with `source = "Table V1.zip"` and
-`block = "ReplicatedStorage.Blocks.table"` converts the OBJ files, uploads them, fits the
-model to the old block's size, applies the exact material colours and swaps the parts in, in
-about 15 seconds.
-
 ## Token use
 
 <picture>
@@ -130,60 +40,25 @@ about 15 seconds.
   <img alt="Bar chart of tokens per category in one long session, before and after: about 2.4 million tokens before and about 1.2 million after" src="docs/images/tokens-light.svg" width="760">
 </picture>
 
-Measured on one long real working session with Roblox's Studio MCP: about 4,500 Studio calls and
-roughly 2.4 million tokens of Studio traffic. The same work through Studio Lite, estimated per item
-(tokens are approximate, about 4 characters each):
-
-| Where the tokens go | Before (Studio MCP) | After (Studio Lite) | Saved |
-|---|---|---|---|
-| Screenshots (477) | ~790,000 | ~215,000 | ~575,000 |
-| Luau code sent (2,728 scripts) | ~670,000 | ~500,000-570,000 | ~100,000-170,000 |
-| Script reads and console output | ~250,000 | ~130,000 | ~120,000 |
-| Play tests (~100, 5-8 calls each before) | ~300,000 | ~50,000-150,000 | ~150,000-250,000 |
-| Model imports and mesh optimizing | ~200,000 | ~50,000-100,000 | ~100,000-150,000 |
-| Code searches | ~80,000 | ~30,000 | ~50,000 |
-| Other Studio results | ~110,000 | ~110,000 | none |
-| **Session total** | **~2,400,000** | **~1,100,000-1,300,000** | **~45-50%** |
-
-On top of that, every session saves about 25,000 tokens of tool descriptions once your client's own
-Roblox Studio MCP is turned off (47 tools, about 106,000 characters, against 15 tools and about
-7,300 characters).
-
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/per-item-dark.svg">
   <img alt="Two bar charts: tool descriptions 106,000 characters before vs 7,300 after; one screenshot about 1,650 tokens before vs about 450 after" src="docs/images/per-item-light.svg" width="760">
 </picture>
 
-What to expect by kind of session:
-
-| Session | Saving |
-|---|---|
-| A short task (a few edits and a play test) | about a third |
-| A long build or debugging session | about half |
-| Screenshot-heavy model and visual work | the most: each screenshot costs about a quarter |
+Measured on one long real session (about 4,500 Studio calls): about 2.4 million tokens with Roblox's
+Studio MCP, about 1.2 million with Studio Lite. Short tasks save about a third, long sessions about
+half, and screenshot-heavy work the most.
 
 ## Speed
-
-Most of an AI session's time goes into round trips: the model reads a result, thinks, and sends
-the next call. Studio Lite makes a session faster mainly by needing fewer of them, and by sending
-back less for the model to read each time. The Luau itself runs at the same speed in Studio.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/calls-dark.svg">
   <img alt="Bar chart of calls per job: model import about 15 steps before vs 1 call after; play test 5 to 8 calls vs 1; undo by hand vs 1 call" src="docs/images/calls-light.svg" width="760">
 </picture>
 
-| Job | Before (Studio MCP) | After (Studio Lite) |
-|---|---|---|
-| A play test (start, wait, check server and client, read console, stop) | 5-8 calls, each a model turn | 1 call, about 8 seconds |
-| Importing a model zip as a block | about 15 steps over several minutes | 1 call, about 15 seconds |
-| Searching all scripts | a Studio round trip every search | about 0.3 seconds from the local mirror (first sync about 14 seconds) |
-| Optimizing a mesh | pasting about 8 KB of code, then checking | 1 call |
-| Undoing a bad edit | rewriting the script by hand | 1 call |
-| Each ordinary call | full-size results | smaller results, so the model reads and answers sooner |
-
-The cost is small: about a millisecond of extra work per call to pass messages through, and the
-first call of a session starts `StudioMCP.exe` (about a second).
+Fewer calls means fewer round trips for the AI to wait on: a play test takes about 8 seconds in one
+call, a model import about 15 seconds, and a search of all scripts about 0.3 seconds from the local
+copy. Smaller results also mean less for the model to read each time.
 
 ## Safety and your data
 
@@ -202,15 +77,12 @@ first call of a session starts `StudioMCP.exe` (about a second).
 
 ## Troubleshooting
 
-| Problem | Fix |
-|---|---|
-| "No Roblox Studio connected after 30 s" | Open Studio with a place loaded and check its MCP setting is on. |
-| "Several Studios are open; pass studio_id" | Close the extra Studio, or pass `studio_id` from the listing in the message. |
-| "StudioMCP.exe not found" | Install or update Roblox Studio, or set `STUDIO_MCP_EXE` to the full path of `StudioMCP.exe`. |
-| "set group_id or user_id" when uploading | Put your group or user id in `~/.studio-lite/config.json`. |
-| Screenshots come back full size | Install Pillow (`pip install pillow`); without it screenshots pass through unchanged. |
-| New tools don't appear after updating | Start a new AI session; MCP clients load the tool list when a session starts. |
-| An `edit` says "matched 0 times" | The text changed or has different spacing; read it with `lines` and retry with the exact text. |
+- **No Roblox Studio connected:** open Studio with a place loaded and check its MCP setting is on.
+- **Several Studios are open:** close the extra one, or pass `studio_id`.
+- **StudioMCP.exe not found:** install or update Roblox Studio, or set `STUDIO_MCP_EXE`.
+- **Uploads ask for group_id or user_id:** add it to `~/.studio-lite/config.json`.
+- **Screenshots are full size:** install Pillow (`pip install pillow`).
+- **New tools don't show up:** start a new AI session.
 
 ## Limitations
 
@@ -286,16 +158,10 @@ take room in every session. Keep Studio's own MCP setting on.
 
 ## Files
 
-| File | Purpose |
-|---|---|
-| `server.py` | MCP server: tool list and dispatch. |
-| `core.py` | The `StudioMCP.exe` client (with reconnects) and running Luau. |
-| `history.py` | Change log and undo. |
-| `features.py` | Console, screenshots, play tests, checks, sync and search, optimizer, importer. |
-| `glb.py` | OBJ + MTL to GLB conversion. |
-| `prelude.luau`, `check.luau`, `qem.luau` | Luau run inside Studio: helpers, the pre-publish check, the mesh simplifier. |
-| `skills/` | The bundled Roblox Luau skills. |
-| `docs/charts.py` | Rebuilds the README charts in `docs/images/` (`python docs/charts.py`). |
+- `server.py`, `core.py`, `history.py`, `features.py`, `glb.py`: the server.
+- `prelude.luau`, `check.luau`, `qem.luau`: Luau that runs inside Studio.
+- `skills/`: the bundled Roblox Luau skills.
+- `docs/charts.py`: rebuilds the charts in `docs/images/`.
 
 ## License
 
