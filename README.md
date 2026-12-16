@@ -11,6 +11,15 @@ finds it again by itself.
 
 ## Tools
 
+- **Work in Studio:** `run` (Luau with built-in helpers), `play`, `console`, `shot`
+- **Test and stay safe:** `test` (a whole play test in one call), `check` (before publishing), `undo`, `changes`
+- **Code:** `sync` (scripts mirrored to your PC), `search`
+- **Models:** `import_model` (zip to block in one call), `optimize` (fewer triangles, same shape)
+- **More:** `skill` (Roblox Luau skills), `call` and `schema` (any other Studio MCP tool)
+
+<details>
+<summary>What each tool does</summary>
+
 | Tool | What it does |
 |---|---|
 | `run` | Runs Luau in Studio with a helper library (below). Every returned value is shown, output is capped at 6,000 characters (`max_chars`), runs of identical lines are folded, and error line numbers point at your own code. |
@@ -29,7 +38,10 @@ finds it again by itself.
 | `call` | Any other Studio MCP tool by name (asset inserts, keyboard and mouse input...). `studio_id` is filled in. |
 | `schema` | The arguments of one Studio MCP tool, for `call`. |
 
-## Helpers inside `run`
+</details>
+
+<details>
+<summary>Helpers inside <code>run</code></summary>
 
 | Helper | Returns |
 |---|---|
@@ -45,6 +57,8 @@ finds it again by itself.
 | `j(value)` | JSON text. |
 
 Script and instance arguments accept either the instance or a dotted path.
+
+</details>
 
 ## Token use
 
