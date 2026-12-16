@@ -267,7 +267,20 @@ def run_json(code, studio_id=None, datamodel="Edit"):
 def place_key(studio_id=None):
     ok, text, _ = run_luau('return game.Name .. "|" .. tostring(game.PlaceId)', studio_id=studio_id, helpers=False)
     name = text.strip() if ok and text.strip() else "unknown"
-    return re.sub(r"[^A-Za-z0-9 _.|()-]", "_", name).replace("|", "_")
+    key = re.sub(r"[^A-Za-z0-9 _.|()-]", "_", name).replace("|", "_")
+    place_id = key.rsplit("_", 1)[-1]
+    if place_id.isdigit() and place_id != "0":
+        existing = []
+        for area in ("sync", "undo"):
+            folder = os.path.join(DATA, area)
+            if os.path.isdir(folder):
+                for entry in os.listdir(folder):
+                    full = os.path.join(folder, entry)
+                    if entry.endswith("_" + place_id) and os.path.isdir(full):
+                        existing.append((os.path.getctime(full), entry))
+        if existing:
+            return min(existing)[1]
+    return key
 
 
 def fetch_string(expression, studio_id=None, chunk=30000):
@@ -275,14 +288,19 @@ def fetch_string(expression, studio_id=None, chunk=30000):
     parts = []
     first = 1
     while True:
-        code = f"local __v = ({expression}) if type(__v) ~= 'string' then return j(false) end return j(__v:sub({first}, {first + chunk - 1}))"
+        code = (
+            f"local __v = ({expression}) if type(__v) ~= 'string' then return j(false) end "
+            f"local __e = math.min(#__v, {first} + {chunk} - 1) "
+            f"while __e < #__v and __e >= {first} do local __b = string.byte(__v, __e + 1) if __b < 0x80 or __b >= 0xC0 then break end __e -= 1 end "
+            f"return j({{ s = __v:sub({first}, __e), n = __e + 1, done = __e >= #__v }})"
+        )
         piece = run_json(code, studio_id)
         if piece is False:
             return None
-        parts.append(piece)
-        if len(piece) < chunk:
+        parts.append(piece["s"])
+        if piece["done"]:
             return "".join(parts)
-        first += chunk
+        first = piece["n"]
 
 
 def send_string(name, value, studio_id=None, chunk=40000):
