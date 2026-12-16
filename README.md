@@ -1,13 +1,29 @@
 # Studio Lite
 
-A small MCP server that lets an AI agent drive Roblox Studio with far fewer tokens than Roblox's
-own Studio MCP, and do more per call: one-call play tests, undo, pre-publish checks, a local
-script mirror, a mesh optimizer, a model importer, and the
+**Drive Roblox Studio from an AI agent with about half the tokens, and do a whole play test or model import in one call.**
+
+![License: MIT](https://img.shields.io/badge/license-MIT-blue)
+![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776ab)
+![Windows](https://img.shields.io/badge/platform-Windows-0078d4)
+![MCP server](https://img.shields.io/badge/MCP-server-6a4ce2)
+
+Studio Lite is a small MCP server that sits in front of Roblox's own Studio MCP. It cuts the tokens
+each call costs and adds what that MCP lacks: one-call play tests, undo, pre-publish checks, a
+local copy of your scripts, a mesh optimizer, a model importer, and the
 [Roblox Luau skills](https://github.com/PookiePepelsss/Roblox-Skills) built in.
 
-It starts its own copy of Roblox's `StudioMCP.exe` (shipped with Roblox Studio) and talks to it
-over stdio. If Studio restarts, reconnects under a new id or `StudioMCP.exe` stops, Studio Lite
-finds it again by itself.
+## Quick start
+
+1. **Get it:** `git clone https://github.com/PookiePepelsss/Studio-Lite`
+2. **Register it** (Claude Code; other MCP clients under [Setup details](#setup-details)):
+
+   ```powershell
+   claude mcp add --scope user studio-lite -- python -I C:\path\to\Studio-Lite\server.py
+   ```
+
+3. **Open Roblox Studio** with its MCP setting on, start a new AI session, and ask it to work in Studio.
+
+You need Windows, Roblox Studio and Python 3.10 or newer. Nothing else to install.
 
 ## Tools
 
@@ -59,6 +75,53 @@ finds it again by itself.
 Script and instance arguments accept either the instance or a dotted path.
 
 </details>
+
+## Examples
+
+**Editing a script.** Through Roblox's Studio MCP, a safe edit means sending code like this every time:
+
+```lua
+local ScriptEditorService = game:GetService("ScriptEditorService")
+local target = game.ServerScriptService.Shop
+local source = target.Source
+local old = "local PRICE = 100"
+local first, last = source:find(old, 1, true)
+assert(first, "text not found")
+assert(not source:find(old, last + 1, true), "text found more than once")
+local updated = source:sub(1, first - 1) .. "local PRICE = 150" .. source:sub(last + 1)
+local compiled, err = loadstring(updated)
+assert(compiled, err)
+ScriptEditorService:UpdateSourceAsync(target, function()
+	return updated
+end)
+return "edited"
+```
+
+With Studio Lite it is one line, checked the same way and saved for `undo`:
+
+```lua
+return edit("ServerScriptService.Shop", {{"local PRICE = 100", "local PRICE = 150"}})
+```
+
+**A play test.** One `test` call with `server = "return #game.Players:GetPlayers()"` and
+`client = "return game.Players.LocalPlayer ~= nil"` returns, about 8 seconds later:
+
+```text
+Play started, player joined.
+[server] 1
+[client] true
+[console] 1 new lines, 1 distinct:
+<one new line from your game's output>
+Play stopped.
+```
+
+Before, the same check took 5-8 separate calls: start Play, poll until the player joined, run the
+server check, run the client check, read the whole console, stop Play.
+
+**Importing a model.** `import_model` with `source = "Table V1.zip"` and
+`block = "ReplicatedStorage.Blocks.table"` converts the OBJ files, uploads them, fits the
+model to the old block's size, applies the exact material colours and swaps the parts in, in
+about 15 seconds.
 
 ## Token use
 
@@ -122,6 +185,41 @@ back less for the model to read each time. The Luau itself runs at the same spee
 The cost is small: about a millisecond of extra work per call to pass messages through, and the
 first call of a session starts `StudioMCP.exe` (about a second).
 
+## Safety and your data
+
+- **What it can change:** only what you or your AI ask for. `run` executes the Luau it is given in
+  your open Studio, the same as Roblox's Studio MCP. Nothing is published to Roblox; you publish
+  your place yourself.
+- **Undo:** every `edit()` saves the script's previous text on your PC before writing, so `undo`
+  can put it back even after Studio restarts. Edits made other ways (plain `Source =` writes,
+  Roblox's own tools) are not covered.
+- **Uploads:** `optimize` and `import_model` upload meshes and models to Roblox under the group or
+  user in your config. Uploaded assets stay in that account's creations.
+- **On your PC:** `~/.studio-lite/` holds your config, undo copies, the change log and the script
+  mirror. Nothing is sent anywhere except Roblox, through Roblox's own `StudioMCP.exe`.
+- **Checks are guides:** `check` and the mesh error limit catch common mistakes; read the results
+  before publishing.
+
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| "No Roblox Studio connected after 30 s" | Open Studio with a place loaded and check its MCP setting is on. |
+| "Several Studios are open; pass studio_id" | Close the extra Studio, or pass `studio_id` from the listing in the message. |
+| "StudioMCP.exe not found" | Install or update Roblox Studio, or set `STUDIO_MCP_EXE` to the full path of `StudioMCP.exe`. |
+| "set group_id or user_id" when uploading | Put your group or user id in `~/.studio-lite/config.json`. |
+| Screenshots come back full size | Install Pillow (`pip install pillow`); without it screenshots pass through unchanged. |
+| New tools don't appear after updating | Start a new AI session; MCP clients load the tool list when a session starts. |
+| An `edit` says "matched 0 times" | The text changed or has different spacing; read it with `lines` and retry with the exact text. |
+
+## Limitations
+
+- Windows only, as built (it looks for `StudioMCP.exe` in the Windows Roblox folder).
+- It depends on Roblox's `StudioMCP.exe`. If Roblox changes that program a lot, Studio Lite may need an update.
+- Screenshots are shrunk to 800 px by default; pass `width: 0` or `crop` when detail matters.
+- A Studio MCP tool not wrapped by Studio Lite needs one `schema` lookup before its first `call`.
+- Token and speed figures come from one long real session; your savings depend on how you work.
+
 ## Configuration
 
 `~/.studio-lite/config.json` is created on first use:
@@ -149,14 +247,16 @@ Undo copies, the change log and the script mirror live under `~/.studio-lite/` t
 profiler, migration and crossserver, each with its `SKILL.md`, `references/` and, where the repo has
 them, `assets/`, `scripts/` and `evals/`. To update, copy the repo's inner skill folders over these.
 
-## Requirements
+## Setup details
+
+**Requirements**
 
 - Windows with Roblox Studio and its MCP setting turned on (Studio Lite finds the newest
   `StudioMCP.exe` under `%LOCALAPPDATA%\Roblox\Versions`, or set `STUDIO_MCP_EXE`).
 - Python 3.10 or newer, standard library only. [Pillow](https://pypi.org/project/pillow/) is
   optional and only used to shrink and crop screenshots.
 
-## Setup
+**Registering**
 
 Clone the repo, then register `server.py` as a stdio MCP server in your client.
 
