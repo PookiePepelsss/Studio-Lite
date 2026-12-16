@@ -97,6 +97,8 @@ local function edit(target, replacements)
 	local original = source
 	for index, pair in replacements do
 		local old, new, count = pair[1], pair[2], pair[3] or 1
+		assert(type(old) == "string" and #old > 0, ("%s: replacement %d has empty old text"):format(inst.Name, index))
+		assert(type(new) == "string", ("%s: replacement %d new text is not a string"):format(inst.Name, index))
 		local found, at = 0, 1
 		while true do
 			local a, b = source:find(old, at, true)
