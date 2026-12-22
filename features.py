@@ -116,7 +116,11 @@ def tool_test(arguments):
             break
         time.sleep(1)
     report.append("Play started, player joined." if ready else "Play started, but no player joined within the timeout.")
-    time.sleep(float(arguments.get("wait", 3)))
+    if arguments.get("until"):
+        code = f"local t = os.clock() while os.clock() - t < {float(arguments.get('wait', 20))} do local ok, v = pcall(function() return {arguments['until']} end) if ok and v then return 'met' end task.wait(0.1) end return 'not met'"
+        report.append("[until] " + run_luau(code, datamodel="Server", studio_id=studio_id)[1].strip())
+    else:
+        time.sleep(float(arguments.get("wait", 3)))
     for label, key, model in (("server", "server", "Server"), ("client", "client", "Client")):
         if arguments.get(key):
             ok, text, _ = run_luau(arguments[key], datamodel=model, studio_id=studio_id)

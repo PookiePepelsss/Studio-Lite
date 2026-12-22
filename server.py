@@ -15,6 +15,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import extras  # noqa: E402
+import jobs  # noqa: E402
 import features  # noqa: E402
 import history  # noqa: E402
 import quality  # noqa: E402
@@ -207,8 +208,8 @@ TOOLS = [
     tool("steps", "Several tools in order in one call: [{tool:\"run\",code:...},{tool:\"wait\",seconds:2},...]. Stops at an error unless go_on=true; quiet=true hides a step's text.",
          {"steps": {"type": "array", "items": {"type": "object"}}}, ["steps"]),
     tool("play", "Start or stop Play.", {"start": B}, ["start"]),
-    tool("test", "Play test in one call: start, run server/client Luau, wait `after` s, take shots (as shot views), new console lines, stop (keep_playing=true: stay).",
-         {"server": S, "client": S, "wait": N, "after": N, "shots": {"type": "array", "items": A}, "filter": S, "errors_only": B, "keep_playing": B, "take_over": B}),
+    tool("test", "Play test in one call: start, run server/client Luau, wait `after` s (until=Luau condition on the server instead of wait), take shots (as shot views), new console lines, stop (keep_playing=true: stay).",
+         {"server": S, "client": S, "wait": N, "until": S, "after": N, "shots": {"type": "array", "items": A}, "filter": S, "errors_only": B, "keep_playing": B, "take_over": B}),
     tool("console", "Output new since the last read (all=true: everything), repeats folded.", {"filter": S, "errors_only": B, "last": I, "all": B, "keep_stack": B}),
     tool("profile", "Slowest functions during Play, ms per second.", {"seconds": N, "side": {"type": "string", "enum": ["Server", "Client"]}, "filter": S, "top": I}),
     tool("press", "Mouse and keys in Play: do=[\"click 900 450\",\"down x y\",\"up x y\",\"right x y\",\"wait 0.7\",\"key E\",\"hold W 1.5\",\"type hi\"].", {"do": SA}, ["do"]),
@@ -216,11 +217,13 @@ TOOLS = [
         "Picture of Studio. around=path: that object from 3 sides. views=[[cam xyz, target xyz],...] in one sheet (me=true: relative to the player). "
         "crop fractions. changed=true: only what changed. anim=id + times=[s]: that animation on the player (Play)."
     ), {"around": S, "views": {"type": "array", "items": A}, "me": B, "changed": B, "anim": S, "times": A, "width": I, "crop": A}),
+    tool("compare", "Labelled picture sheet of several objects (paths), copied to an empty spot and removed after. angles: corner front back left right top below behind. same_size=false: real proportions.",
+         {"items": SA, "angles": SA, "same_size": B, "width": I}, ["items"]),
     tool("search", "Search all scripts.", {"pattern": S, "regex": B, "case": B, "within": S, "limit": I}, ["pattern"]),
     tool("check", "Check scripts edited this session, or paths/root: compile, strict, old APIs, unknown names, GUI allow list.", {"paths": SA, "root": S}),
     tool("skill", "Roblox Luau skills: programming, reviewer, testing, economy, networking, profiler, migration, crossserver, animation, vfx (name=roblox-luau-...; file for a reference). Load before that work.",
          {"name": S, "file": S}),
-    tool("call", "Rarer tools by name: undo, changes, push, sync, export, upload, optimize, import_model, stats, and every StudioMCP tool (open_cloud_invoke, insert_asset, save_place...). See schema first.",
+    tool("call", "Rarer tools by name: undo, changes, uses, swap, push, sync, export, upload, optimize, import_model, stats, and every StudioMCP tool (open_cloud_invoke, insert_asset, save_place...). See schema first.",
          {"name": S, "arguments": {"type": "object"}, "max_chars": I}, ["name"]),
     tool("schema", "What a tool of call does and takes.", {"name": S}, ["name"]),
 ]
@@ -228,7 +231,10 @@ RARE = [
     tool("export", (
         "Write a model's meshes to file.obj+.mtl for Blender (pivot space, part colours). Lists triangles per piece, finds inside-out pieces and flips them (fix=false: leave)."
     ), {"target": S, "file": S, "fix": B}, ["target", "file"]),
-    tool("upload", "Upload a .glb/.fbx as a Model to the configured group or user, wait for approval, return asset, mesh and texture ids.", {"file": S, "name": S}, ["file"]),
+    tool("upload", "Upload a file to the configured group or user and return its id: .glb/.fbx model (also mesh and texture ids), .wav/.mp3/.ogg sound, .png/.jpg image, .rbxm animation.", {"file": S, "name": S}, ["file"]),
+    tool("uses", "Every object and script line that uses an asset id, plus who made it.", {"id": S}, ["id"]),
+    tool("swap", "Replace an asset id everywhere (meshes, sounds, images, script text), undoable. Meshes stay on the same floor; keep=size (old size on every axis), height, or new.",
+         {"old": S, "new": S, "keep": {"type": "string", "enum": ["size", "height", "new"]}, "dry_run": B}, ["old", "new"]),
     tool("push", (
         "Write edited scripts back: folder holds changed copies of files from the sync mirror (same names). Skips scripts changed in Studio meanwhile, "
         "compile-checked, saved for undo. create=true also makes new ModuleScripts from A.B.Name.luau."
@@ -259,7 +265,10 @@ HANDLERS = {
     "console": features.tool_console,
     "shot": extras.tool_shot,
     "export": extras.tool_export,
-    "upload": extras.tool_upload,
+    "upload": jobs.tool_upload,
+    "compare": jobs.tool_compare,
+    "uses": jobs.tool_uses,
+    "swap": jobs.tool_swap,
     "push": extras.tool_push,
     "test": features.tool_test,
     "check": features.tool_check,

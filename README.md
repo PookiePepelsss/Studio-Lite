@@ -29,12 +29,14 @@ You need Windows, Roblox Studio and Python 3.10 or newer. Nothing else to instal
 
 - **Work in Studio:** `run` (Luau with built-in helpers), `play`, `console`, `shot`
 - **Read one function, not the file:** `outline(script)` lists functions with line numbers, `body(script, name)` prints one of them
+- **Whole jobs in one line:** `compare` copies objects to an empty spot, takes a labelled picture sheet (any of 8 angles) and cleans up. `uses` lists every object and script line with an asset id and who made it. `swap` replaces an asset everywhere, undoable. `upload` takes models, sounds, images and animations. `test` can wait `until` a condition is true.
+- **From a shell or script:** `python sl.py compare '{"items":["RS.Blocks.torch"]}' -o out.jpg`, or `from sl import *` for `lua(code)` and `tool(name, ...)`.
 - **Play input and animations:** `press` takes short words (`click 900 450`, `hold W 1.5`), `shot` with `anim` and `times` shows an animation frame by frame in one picture
 - **Safer:** `test` refuses to take over a Play session it did not start
 - **Shorter answers:** long decimals are rounded, returned tables print as lines
 - **Debug inside the running game:** `run` with `live=true` uses the same modules as the game; `watch(path, fn)` logs every call with arguments, results, time and caller, without stopping the game
 - **Profiler in one call:** `profile` lists the slowest functions of server and client
-- **Smaller tool list:** 13 tools, about 1,240 tokens instead of 2,350; rarer ones run through `call`, details through `schema`
+- **Smaller tool list:** 14 tools, about 1,460 tokens instead of 2,350; rarer ones run through `call`, details through `schema`
 - **Mac:** finds StudioMCP in `/Applications/RobloxStudio.app` (not tested on a Mac yet)
 - **Better code:** every script edit is compared with the version before it, and the answer lists only the new problems: type errors, misspelled properties, unused variables, hidden `pcall` failures, old APIs, loops that never wait, work done every frame
 - **Type checker included:** the first edit downloads [luau-lsp](https://github.com/JohnnyMorganz/luau-lsp) 1.71.0 (about 6 MB, SHA-256 checked) into `~/.studio-lite/tools`; `"typecheck": false` in `config.json` turns it off
@@ -181,7 +183,7 @@ take room in every session. Keep Studio's own MCP setting on.
 
 ## Files
 
-- `server.py`, `core.py`, `history.py`, `features.py`, `extras.py`, `names.py`, `glb.py`: the server.
+- `server.py`, `core.py`, `history.py`, `features.py`, `extras.py`, `jobs.py`, `names.py`, `glb.py`: the server. `sl.py`: the same tools from a shell or script.
 - `prelude.luau`, `check.luau`, `qem.luau`: Luau that runs inside Studio.
 - `skills/`: the bundled Roblox Luau skills.
 - `docs/charts.py`: rebuilds the charts in `docs/images/`.

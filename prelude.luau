@@ -11,6 +11,8 @@ local function path(value)
 	if type(value) ~= "string" then return nil end
 	local node = game
 	local rest = value:gsub("^game%.", "")
+	local short = { RS = "ReplicatedStorage", SSS = "ServerScriptService", SS = "ServerStorage", SP = "StarterPlayer" }
+	rest = rest:gsub("^(%u+)%f[%.%z]", short)
 	while rest ~= "" do
 		local found = nil
 		for _, child in node:GetChildren() do

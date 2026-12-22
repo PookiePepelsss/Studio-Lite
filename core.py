@@ -169,9 +169,9 @@ def collapse_runs(text):
 
 
 def long_string(text):
-    """A Luau long-bracket literal that can hold text unchanged."""
+    """A Luau long string holding exactly this text."""
     level = 0
-    while f"]{'=' * level}]" in text:
+    while f"]{'=' * level}]" in text + "]":
         level += 1
     return f"[{'=' * level}[\n{text}]{'=' * level}]"
 
@@ -215,7 +215,8 @@ class Studio:
             if "error" in reply:
                 raise RuntimeError(f"StudioMCP initialize failed: {reply['error']}")
             self._notify("notifications/initialized")
-            log(f"started {exe}")
+            if not os.environ.get("STUDIO_LITE_QUIET"):
+                log(f"started {exe}")
 
     def _read(self, proc):
         for line in proc.stdout:
