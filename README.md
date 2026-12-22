@@ -28,9 +28,11 @@ You need Windows, Roblox Studio and Python 3.10 or newer. Nothing else to instal
 ## Tools
 
 - **Work in Studio:** `run` (Luau with built-in helpers), `play`, `console`, `shot`
+- **Fewer calls:** `steps` (several tools in order in one call), `run` with `save_as` and `use` (keep helper code once, use it by name)
 - **Test and stay safe:** `test` (a whole play test in one call), `check` (before publishing), `undo`, `changes`
-- **Code:** `sync` (scripts mirrored to your PC), `search`
-- **Models:** `import_model` (zip to block in one call), `optimize` (fewer triangles, same shape)
+- **See more per picture:** `shot` with `around` (one object from 3 sides) or `views` (up to 6 cameras in one picture)
+- **Code:** `sync` (scripts mirrored to your PC), `search`, `push` (write edited copies back)
+- **Models:** `import_model` (zip to block in one call), `optimize` (fewer triangles, same shape), `export` (to OBJ, finds and flips inside-out pieces), `upload` (GLB to asset id)
 - **More:** `skill` (Roblox Luau skills), `call` and `schema` (any other Studio MCP tool)
 
 ## Token use
@@ -48,6 +50,15 @@ You need Windows, Roblox Studio and Python 3.10 or newer. Nothing else to instal
 Measured on one long real session (about 4,500 Studio calls): about 2.4 million tokens with Roblox's
 Studio MCP, about 1.2 million with Studio Lite. Short tasks save about a third, long sessions about
 half, and screenshot-heavy work the most.
+
+Mistakes explain themselves, so fewer follow-up calls are needed: a wrong name lists the similar ones that
+exist, a failed `edit` shows the closest text in the script, console errors come with the script lines they
+point at, and every edit is searched for names that are declared nowhere. `shot` with `changed=true` returns
+only the part of the picture that differs, and `stats` shows what each tool really cost.
+
+Answers stay short by themselves: script hits are grouped by script, equal siblings in `tree` become one
+line, a long answer is cut and saved whole under `~/.studio-lite/out/`, and running the same code again
+with the same result only says so (`full=true` shows it).
 
 ## Speed
 
@@ -100,6 +111,7 @@ copy. Smaller results also mean less for the model to read each time.
 {
   "group_id": null,
   "user_id": null,
+  "places": null,
   "gui_allowlist": null,
   "require_strict": true,
   "no_comments": false
@@ -107,6 +119,7 @@ copy. Smaller results also mean less for the model to read each time.
 ```
 
 - `group_id` or `user_id`: who owns meshes and models uploaded by `optimize` and `import_model`. Use the group that owns your game, or animations and meshes may not load for players.
+- `places`: place ids to prefer when several Studios are open. Without it, the one place synced before is used.
 - `gui_allowlist`: dotted path of a script listing allowed GUI names, checked by `check`.
 - `require_strict`, `no_comments`: rules for `check`.
 
@@ -114,9 +127,9 @@ Undo copies, the change log and the script mirror live under `~/.studio-lite/` t
 
 ## Bundled skills
 
-`skills/` holds the 8 skills from [Roblox-Skills](https://github.com/PookiePepelsss/Roblox-Skills)
+`skills/` holds the 10 skills from [Roblox-Skills](https://github.com/PookiePepelsss/Roblox-Skills)
 (the commit is in `skills/SOURCE.txt`): programming, reviewer, testing, economy, networking,
-profiler, migration and crossserver, each with its `SKILL.md`, `references/` and, where the repo has
+profiler, migration, crossserver, animation and vfx, each with its `SKILL.md`, `references/` and, where the repo has
 them, `assets/`, `scripts/` and `evals/`. To update, copy the repo's inner skill folders over these.
 
 ## Setup details
@@ -158,7 +171,7 @@ take room in every session. Keep Studio's own MCP setting on.
 
 ## Files
 
-- `server.py`, `core.py`, `history.py`, `features.py`, `glb.py`: the server.
+- `server.py`, `core.py`, `history.py`, `features.py`, `extras.py`, `names.py`, `glb.py`: the server.
 - `prelude.luau`, `check.luau`, `qem.luau`: Luau that runs inside Studio.
 - `skills/`: the bundled Roblox Luau skills.
 - `docs/charts.py`: rebuilds the charts in `docs/images/`.

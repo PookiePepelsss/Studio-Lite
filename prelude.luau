@@ -32,6 +32,88 @@ local function path(value)
 	return node
 end
 
+local function similar(names, wanted)
+	local want, found = wanted:lower(), {}
+	for name in names do
+		local low = name:lower()
+		local same = 0
+		while same < math.min(#low, #want) and low:byte(same + 1) == want:byte(same + 1) do same += 1 end
+		local tail = 0
+		while tail < math.min(#low, #want) - same and low:byte(#low - tail) == want:byte(#want - tail) do tail += 1 end
+		local score = (same + tail) / math.max(#low, #want)
+		if low:find(want, 1, true) or want:find(low, 1, true) then score += 0.5 end
+		if score >= 0.5 then found[#found + 1] = { name, score } end
+	end
+	table.sort(found, function(a, b) return a[2] > b[2] end)
+	local out = {}
+	for i = 1, math.min(5, #found) do out[i] = found[i][1] end
+	return table.concat(out, ", ")
+end
+
+local function childNames(node)
+	local names = {}
+	for _, child in node:GetChildren() do names[child.Name] = true end
+	return names
+end
+
+local function hint(message)
+	local owner, wanted
+	local missing, full = message:match('([%w_ %-]+) is not a valid member of %w+ "(.-)"')
+	if missing then
+		owner, wanted = path(full), missing:match("^%s*(.-)%s*$")
+		wanted = wanted:match("([%w_%-]+)$") or wanted
+	else
+		local target = message:match("not found: (.+)$") or message:match("not a script: (.+)$")
+		if not target then return message end
+		local known = nil
+		for at in (target .. "."):gmatch("()%.") do
+			local node = path(target:sub(1, at - 1))
+			if not node then
+				wanted = target:sub(known and #known + 2 or 1, at - 1)
+				break
+			end
+			known, owner = target:sub(1, at - 1), node
+		end
+		if not wanted then return message end
+		owner = owner or game
+	end
+	if not owner then return message end
+	local close = similar(childNames(owner), wanted)
+	if close ~= "" then return ("%s\n%s has: %s"):format(message, owner:GetFullName(), close) end
+	local count = #owner:GetChildren()
+	local first = {}
+	for i, child in owner:GetChildren() do
+		if i > 8 then break end
+		first[i] = child.Name
+	end
+	return ("%s\n%s has %d children%s"):format(message, owner:GetFullName(), count, if count > 0 then ": " .. table.concat(first, ", ") .. (if count > 8 then "..." else "") else "")
+end
+
+local function closest(source, old)
+	local rows, best, score = {}, nil, 0
+	for row in (source .. "\n"):gmatch("(.-)\n") do rows[#rows + 1] = row end
+	for wanted in (old .. "\n"):gmatch("(.-)\n") do
+		local words, total = {}, 0
+		for word in wanted:gmatch("[%w_]+") do
+			if not words[word] then words[word] = true total += 1 end
+		end
+		if total >= 2 then
+			for i, row in rows do
+				local hits, seen = 0, {}
+				for word in row:gmatch("[%w_]+") do
+					if words[word] and not seen[word] then seen[word] = true hits += 1 end
+				end
+				if hits / total > score then best, score = i, hits / total end
+			end
+			if score > 0.5 then break end
+		end
+	end
+	if not best or score < 0.4 then return "" end
+	local out = {}
+	for i = math.max(1, best - 1), math.min(#rows, best + 3) do out[#out + 1] = i .. " " .. rows[i]:sub(1, 160) end
+	return "\nclosest text in the script now:\n" .. table.concat(out, "\n")
+end
+
 local function script(target)
 	local inst = path(target)
 	assert(inst and inst:IsA("LuaSourceContainer"), "not a script: " .. tostring(target))
@@ -106,7 +188,7 @@ local function edit(target, replacements)
 			found += 1
 			at = b + 1
 		end
-		assert(found == count, ("%s: replacement %d matched %d times, expected %d: %s"):format(inst.Name, index, found, count, old:sub(1, 60)))
+		assert(found == count, ("%s: replacement %d matched %d times, expected %d: %s"):format(inst.Name, index, found, count, old:sub(1, 60)) .. (if found == 0 then closest(source, old) else ""))
 		local parts, pos = {}, 1
 		while true do
 			local a, b = source:find(old, pos, true)
@@ -161,6 +243,7 @@ local function tree(target, depth, limit)
 	local out = {}
 	local function walk(node, level)
 		if #out >= limit then return end
+		local same, times = nil, 1
 		for _, child in node:GetChildren() do
 			if #out >= limit then
 				out[#out + 1] = "(limit " .. limit .. " reached)"
@@ -169,7 +252,15 @@ local function tree(target, depth, limit)
 			local note = child.ClassName
 			if child:IsA("BasePart") then note ..= (" %s"):format(tostring(child.Size)) end
 			if child:IsA("ValueBase") then note ..= " = " .. tostring((child :: any).Value) end
-			out[#out + 1] = string.rep("  ", level) .. child.Name .. " [" .. note .. "]"
+			local row = string.rep("  ", level) .. child.Name .. " [" .. note .. "]"
+			local leaf = #child:GetChildren() == 0
+			if leaf and row == same then
+				times += 1
+				out[#out] = row .. " x" .. times
+				continue
+			end
+			same, times = if leaf then row else nil, 1
+			out[#out + 1] = row
 			if level + 1 < depth then walk(child, level + 1) end
 		end
 	end
@@ -208,4 +299,46 @@ local function count(target, className)
 		if not className or d:IsA(className) then n += 1 end
 	end
 	return n
+end
+
+local function rec(name, fn)
+	local history = game:GetService("ChangeHistoryService")
+	local id = history:TryBeginRecording(name)
+	local result = table.pack(pcall(fn))
+	if id then
+		history:FinishRecording(id, if result[1] then Enum.FinishRecordingOperation.Commit else Enum.FinishRecordingOperation.Cancel)
+	elseif result[1] then
+		history:SetWaypoint(name)
+	end
+	if not result[1] then error(result[2], 0) end
+	return table.unpack(result, 2, result.n)
+end
+
+local function parts(target, limit)
+	local root = path(target)
+	assert(root, "not found: " .. tostring(target))
+	local assets = game:GetService("AssetService")
+	local out, known, total, n = {}, {}, 0, 0
+	for _, p in { root, unpack(root:GetDescendants()) } do
+		if p:IsA("BasePart") then
+			n += 1
+			local note = ""
+			if p:IsA("MeshPart") then
+				if not known[p.MeshId] then
+					local ok, mesh = pcall(assets.CreateEditableMeshAsync, assets, Content.fromUri(p.MeshId))
+					known[p.MeshId] = if ok then #mesh:GetFaces() else -1
+					if ok then mesh:Destroy() end
+				end
+				local faces = known[p.MeshId]
+				if faces > 0 then total += faces end
+				note = (" mesh %s t%s"):format(p.MeshId:match("%d+") or "-", if faces < 0 then "locked" else tostring(faces))
+				if p.TextureID ~= "" then note ..= " tex " .. (p.TextureID:match("%d+") or "?") end
+			end
+			if p.Transparency > 0 then note ..= (" tr%.2f"):format(p.Transparency) end
+			if n <= (limit or 60) then
+				out[#out + 1] = ("%s %s %.2fx%.2fx%.2f%s"):format(p.Name, p.Color:ToHex(), p.Size.X, p.Size.Y, p.Size.Z, note)
+			end
+		end
+	end
+	return ("%d parts, %d triangles\n"):format(n, total) .. table.concat(out, "\n")
 end

@@ -24,7 +24,7 @@ FOOTER = (
     "end, function(e) return tostring(e) end))\n"
     "local __slOut = {}\n"
     "if __slPack[1] then for __i = 2, __slPack.n do __slOut[#__slOut + 1] = tostring(__slPack[__i]) end end\n"
-    f"return \"{META_START}\" .. j({{ ok = __slPack[1], err = (not __slPack[1]) and tostring(__slPack[2]) or nil, edits = __slEdits }}) .. \"{META_END}\" .. table.concat(__slOut, \"\\n\")"
+    f"return \"{META_START}\" .. j({{ ok = __slPack[1], err = (not __slPack[1]) and hint(tostring(__slPack[2])) or nil, edits = __slEdits }}) .. \"{META_END}\" .. table.concat(__slOut, \"\\n\")"
 )
 PREFIX = PRELUDE + "\n" + HEADER + "\n"
 OFFSET = PREFIX.count("\n")
@@ -42,6 +42,7 @@ def config():
     defaults = {
         "group_id": None,
         "user_id": None,
+        "places": None,
         "gui_allowlist": None,
         "require_strict": True,
         "no_comments": False,
@@ -81,17 +82,63 @@ def cap(text, limit):
         return text
     head = text[: int(limit * 0.8)]
     tail = text[-int(limit * 0.2):]
-    return f"{head}\n... [{len(text) - len(head) - len(tail)} chars cut; pass max_chars to see more] ...\n{tail}"
+    return f"{head}\n... [{len(text) - len(head) - len(tail)} chars cut; all of it: {spill(text)}] ...\n{tail}"
+
+
+def spill(text):
+    """Saves a long answer to a file, so the rest can be read or searched there without running anything again."""
+    folder = os.path.join(DATA, "out")
+    os.makedirs(folder, exist_ok=True)
+    for old in sorted(glob.glob(os.path.join(folder, "*.txt")), key=os.path.getmtime)[:-40]:
+        try:
+            os.remove(old)
+        except OSError:
+            pass
+    path = os.path.join(folder, time.strftime("%H%M%S") + f"-{time.time_ns() // 1000000 % 1000:03d}.txt")
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    return path
+
+
+HIT = re.compile(r"^((?:[\w ()\[\]~-]+\.)+[\w ()\[\]~-]+):(\d+) (.*)$")
+
+
+def fold_paths(text):
+    """Script hits (path:line text) in a row from one script share a single path line."""
+    out, group, current = [], [], None
+
+    def flush():
+        if len(group) > 1:
+            out.append(current)
+            out.extend(f" {number} {line}" for number, line in group)
+        elif group:
+            out.append(f"{current}:{group[0][0]} {group[0][1]}")
+        group.clear()
+
+    for line in text.split("\n"):
+        match = HIT.match(line)
+        if match and match.group(1) != current:
+            flush()
+            current = match.group(1)
+        if match:
+            group.append(match.group(2, 3))
+        else:
+            flush()
+            current = None
+            out.append(line)
+    flush()
+    return "\n".join(out)
 
 
 def clean(text):
     return re.sub(r"(?:sabuiltin_\S*?:\d+: )+", "", text)
 
 
-def renumber(text):
+def renumber(text, lead=0):
     """Turns line numbers inside the wrapped chunk back into the caller's own line numbers."""
     def shift(match):
-        return f"line {int(next(g for g in match.groups() if g)) - OFFSET}"
+        number = int(next(g for g in match.groups() if g)) - OFFSET - lead
+        return f"line {number}" if number > 0 else "helper"
 
     return re.sub(r"Script 'AssistantCommand', Line (\d+)|AssistantCommand:(\d+)|\[string \"[^\"]*\"\]:(\d+)", shift, text)
 
@@ -112,6 +159,20 @@ def long_string(text):
     while f"]{'=' * level}]" in text:
         level += 1
     return f"[{'=' * level}[\n{text}]{'=' * level}]"
+
+
+def known_studio(listing):
+    """With several Studios open: the only one whose place has been synced here before (or is in config "places")."""
+    try:
+        rows = json.loads(listing[listing.index("{") : listing.rindex("}") + 1])["studios"]
+    except (ValueError, KeyError):
+        return None
+    places = {str(p) for p in config().get("places") or []}
+    folder = os.path.join(DATA, "sync")
+    if not places and os.path.isdir(folder):
+        places = {name.rsplit("_", 1)[-1] for name in os.listdir(folder)}
+    matches = [row["id"] for row in rows if row.get("placeId") and str(row["placeId"]) in places]
+    return matches[0] if len(matches) == 1 else None
 
 
 class Studio:
@@ -200,6 +261,7 @@ class Studio:
 
     def pick(self, wanted=None, refresh=False):
         if wanted:
+            self.studio_id = wanted
             return wanted
         if self.studio_id and not refresh:
             return self.studio_id
@@ -212,6 +274,10 @@ class Studio:
                 self.studio_id = ids[0]
                 return ids[0]
             if len(ids) > 1:
+                known = known_studio(listing)
+                if known:
+                    self.studio_id = known
+                    return known
                 raise RuntimeError("Several Studios are open; pass studio_id. Listing:\n" + listing[:1500])
             if time.time() > deadline:
                 raise RuntimeError("No Roblox Studio connected after 30 s. Open Studio and check its MCP setting is on.\n" + listing[:300])
@@ -233,9 +299,14 @@ class Studio:
 studio = Studio()
 
 
-def run_luau(code, datamodel="Edit", studio_id=None, helpers=True, exact=False):
+def run_luau(code, datamodel="Edit", studio_id=None, helpers=True, exact=False, lead=""):
     """Runs Luau; returns (ok, text, edits). With helpers, every returned value is reported and edit() calls are collected.
-    exact=True returns the body untouched (no folding or renumbering), for data rather than people."""
+    exact=True returns the body untouched (no folding or renumbering), for data rather than people. lead is code placed before it."""
+    if lead:
+        lead = lead.rstrip("\n") + "\n"
+        code, skip = lead + code, lead.count("\n")
+    else:
+        skip = 0
     if not helpers:
         result = studio.call("execute_luau", {"code": code, "datamodel_type": datamodel}, studio_id)
         return not result.get("isError"), clean(text_of(result)), []
@@ -244,7 +315,7 @@ def run_luau(code, datamodel="Edit", studio_id=None, helpers=True, exact=False):
     text = clean(text_of(result))
     start, end = text.find(META_START), text.find(META_END)
     if start == -1 or end == -1:
-        return False, collapse_runs(renumber(text)), []
+        return False, collapse_runs(renumber(text, skip)), []
     try:
         meta = json.loads(text[start + len(META_START) : end])
     except ValueError:
@@ -252,8 +323,8 @@ def run_luau(code, datamodel="Edit", studio_id=None, helpers=True, exact=False):
     body = text[end + len(META_END) :]
     edits = meta.get("edits") or []
     if not meta.get("ok"):
-        return False, collapse_runs(renumber(meta.get("err") or "error")), edits
-    return True, body if exact else collapse_runs(renumber(body)), edits
+        return False, collapse_runs(renumber(meta.get("err") or "error", skip)), edits
+    return True, body if exact else fold_paths(collapse_runs(renumber(body, skip))), edits
 
 
 def run_json(code, studio_id=None, datamodel="Edit"):

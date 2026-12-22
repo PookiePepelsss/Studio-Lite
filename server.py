@@ -10,12 +10,15 @@ import os
 import re
 import sys
 import threading
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import extras  # noqa: E402
 import features  # noqa: E402
 import history  # noqa: E402
-from core import DEFAULT_CHARS, HERE, cap, run_luau, studio, text_of, text_result
+import names  # noqa: E402
+from core import DATA, DEFAULT_CHARS, HERE, cap, fetch_string, run_luau, studio, text_of, text_result
 
 SKILLS = os.path.join(HERE, "skills")
 out_lock = threading.Lock()
@@ -27,17 +30,81 @@ def send_out(message):
         sys.stdout.flush()
 
 
+LIBRARY = os.path.join(DATA, "lib")
+answers = {}
+
+
+def library_file(name):
+    if not re.fullmatch(r"[\w-]{1,40}", name or ""):
+        raise RuntimeError("helper names use letters, digits, _ and -")
+    return os.path.join(LIBRARY, name + ".luau")
+
+
 def tool_run(arguments):
     studio_id = arguments.get("studio_id")
-    ok, text, edits = run_luau(arguments.get("code", ""), arguments.get("datamodel", "Edit"), studio_id, helpers=not arguments.get("raw"))
+    code = arguments.get("code", "")
+    lead = []
+    for name in arguments.get("use") or []:
+        path = library_file(name)
+        if not os.path.isfile(path):
+            saved = sorted(f[:-5] for f in os.listdir(LIBRARY)) if os.path.isdir(LIBRARY) else []
+            return text_result(f"no saved helper {name}; saved: {', '.join(saved) or 'none'}", True)
+        lead.append(open(path, encoding="utf-8").read())
+    if arguments.get("save_as"):
+        os.makedirs(LIBRARY, exist_ok=True)
+        with open(library_file(arguments["save_as"]), "w", encoding="utf-8") as handle:
+            handle.write(code)
+        code += "\nreturn 'saved'"
+    ok, text, edits = run_luau(code, arguments.get("datamodel", "Edit"), studio_id, helpers=not arguments.get("raw"), lead="\n".join(lead))
+    if arguments.get("save_as") and not ok:
+        os.remove(library_file(arguments["save_as"]))
+        return text_result("not saved: " + text, True)
     note = ""
     if edits:
         try:
             history.record(edits, studio_id)
             note = f"\n[{len(edits)} edit(s) saved for undo]"
+            for path in dict.fromkeys(entry["path"] for entry in edits):
+                for line, name in names.undeclared(fetch_string(f"src({json.dumps(path)})", studio_id) or ""):
+                    note += f"\n[unknown name in {path}:{line}  {name}]"
         except Exception as error:
             note = f"\n[edits applied, but saving them for undo failed: {error}]"
+    key = (code, tuple(lead), arguments.get("datamodel", "Edit"))
+    if ok and not edits and len(text) > 600:
+        if answers.get(key) == hash(text) and not arguments.get("full"):
+            return text_result(f"(same answer as the last time this ran, {len(text)} chars; full=true shows it)")
+        answers[key] = hash(text)
+        while len(answers) > 200:
+            answers.pop(next(iter(answers)))
     return text_result(text + note, not ok, arguments.get("max_chars", DEFAULT_CHARS))
+
+
+def tool_steps(arguments):
+    """Runs several tools in order in one call and stops at the first one that fails."""
+    content, steps = [], arguments.get("steps") or []
+    for number, step in enumerate(steps, start=1):
+        step = dict(step)
+        name = step.pop("tool", None)
+        if name == "wait":
+            time.sleep(min(float(step.get("seconds", 1)), 30))
+            continue
+        handler = HANDLERS.get(name)
+        if not handler or name == "steps":
+            return {"content": content + [{"type": "text", "text": f"{number} unknown tool {name}"}], "isError": True}
+        try:
+            result = handler(step)
+        except Exception as error:
+            result = text_result(f"studio-lite: {error}", True)
+        text = text_of(result)
+        if text and not (step.get("quiet") and not result.get("isError")):
+            content.append({"type": "text", "text": f"{number} {name}{' ERROR' if result.get('isError') else ''}: {text}"})
+        content.extend(part for part in result.get("content", []) if part.get("type") == "image")
+        if result.get("isError") and not step.get("go_on"):
+            left = len(steps) - number
+            if left:
+                content.append({"type": "text", "text": f"stopped, {left} step(s) not run"})
+            return {"content": content, "isError": True}
+    return {"content": content or [{"type": "text", "text": "done"}], "isError": False}
 
 
 def tool_play(arguments):
@@ -100,7 +167,7 @@ def tool_schema(arguments):
     return text_result(f"unknown tool {arguments.get('name')}. Available: {', '.join(t['name'] for t in tools)}", True)
 
 
-SID = {"type": "string", "description": "Only when several Studios are open."}
+SID = {"type": "string", "description": "Only when several Studios are open; every tool then stays on it."}
 S = {"type": "string"}
 I = {"type": "integer"}
 B = {"type": "boolean"}
@@ -122,18 +189,32 @@ TOOLS = [
     tool("run", (
         "Run Luau in Studio. Helpers: path(\"A.B.C\")->Instance; src(s); lines(s,first,last); grep(text,{lua=,root=,limit=,width=}); "
         "edit(s,{{old,new[,count]},...}) exact replace, count-checked, compile-checked, saved for undo; bounds(model[,relativeTo]); "
-        "tree(inst,depth,limit); count(inst,class); hash(text); j(v)->JSON. Script args take an Instance or dotted path. Every returned value "
-        "is shown; output capped at max_chars (6000)."
-    ), {"code": S, "datamodel": {"type": "string", "enum": ["Edit", "Server", "Client"]}, "max_chars": I, "raw": B}, ["code"]),
+        "tree(inst,depth,limit); parts(inst[,limit]) one line per part (colour, size, mesh, triangles); rec(name,fn) runs fn as one undo step; count(inst,class); hash(text); j(v)->JSON. Script args take an Instance or dotted path. Every returned value "
+        "is shown; long answers are cut at max_chars (6000) and saved whole to a file. save_as=name keeps this code (functions, locals) as a helper; use=[names] puts saved helpers in front."
+    ), {"code": S, "use": SA, "save_as": S, "full": B, "datamodel": {"type": "string", "enum": ["Edit", "Server", "Client"]}, "max_chars": I, "raw": B}, ["code"]),
+    tool("steps", (
+        "Several tools in order in ONE call: steps=[{tool:\"run\",code:...},{tool:\"check\"},{tool:\"wait\",seconds:2},{tool:\"shot\",...}]. Same arguments as each tool. "
+        "Stops at the first error (go_on=true on a step: continue); quiet=true hides a step's text."
+    ), {"steps": {"type": "array", "items": {"type": "object"}}}, ["steps"]),
     tool("play", "Start (start=true) or stop Play mode.", {"start": B}, ["start"]),
     tool("console", "Studio output new since the last read (all=true: whole log), repeats collapsed, stack filler dropped (keep_stack). filter, errors_only, last (80).",
          {"filter": S, "errors_only": B, "last": I, "all": B, "keep_stack": B}),
-    tool("shot", "Viewport screenshot from camera [x,y,z] looking at target [x,y,z]; width px (800, 0=full); crop=[x0,y0,x1,y1] fractions for a close-up.",
-         {"camera": A, "target": A, "width": I, "crop": A, "name": S}),
+    tool("shot", (
+        "Screenshot of Studio (Edit or running Play, chosen for you). around=\"path\": frames that object from 3 sides in one picture (best for models). "
+        "views=[[camx,camy,camz,tx,ty,tz],...] up to 6 in one picture (me=true: relative to the player's character). Or camera+target, crop=[x0,y0,x1,y1] fractions. width px per picture (800, sheets 400). changed=true: only what differs from the last picture of this view."
+    ), {"around": S, "views": {"type": "array", "items": A}, "me": B, "changed": B, "camera": A, "target": A, "width": I, "crop": A}),
+    tool("export", (
+        "Write a model's meshes to file.obj+.mtl for Blender (pivot space, part colours). Lists triangles per piece, finds inside-out pieces and flips them (fix=false: leave)."
+    ), {"target": S, "file": S, "fix": B}, ["target", "file"]),
+    tool("upload", "Upload a .glb/.fbx as a Model to the configured group or user, wait for approval, return asset, mesh and texture ids.", {"file": S, "name": S}, ["file"]),
+    tool("push", (
+        "Write edited scripts back: folder holds changed copies of files from the sync mirror (same names). Skips scripts changed in Studio meanwhile, "
+        "compile-checked, saved for undo. create=true also makes new ModuleScripts from A.B.Name.luau."
+    ), {"folder": S, "create": B}, ["folder"]),
     tool("test", (
         "One-call play test: start Play, wait for the player, run `server` and `client` Luau (helpers included), wait `after` s, "
-        "report new console lines (filter, errors_only, console_lines=40), stop Play (keep_playing=true to stay)."
-    ), {"server": S, "client": S, "wait": N, "after": N, "filter": S, "errors_only": B, "console_lines": I, "keep_playing": B, "ready_timeout": N}),
+        "take `shots` (like shot views, relative to the character), report new console lines (filter, errors_only, console_lines=40), stop Play (keep_playing=true to stay)."
+    ), {"server": S, "client": S, "wait": N, "after": N, "shots": {"type": "array", "items": A}, "width": I, "filter": S, "errors_only": B, "console_lines": I, "keep_playing": B, "ready_timeout": N}),
     tool("check", (
         "Pre-publish check of scripts edited this session (or paths=[...], or root=\"ServerScriptService\"/\"game\"): compiles, --!strict, "
         "deprecated APIs, comments, GUI names vs the GUI allow list (from ~/.studio-lite/config.json)."
@@ -153,23 +234,28 @@ TOOLS = [
         "fits it to the block's old visible size (fit=\"size\" all axes, or \"width\"), replaces the old visible meshes under Root, "
         "shadows off below shadow_below studs (1.5), solid=[part names] (default the biggest), yaw to turn it, copy=Workspace name."
     ), {"source": S, "block": S, "fit": S, "yaw": N, "shadow_below": N, "solid": SA, "copy": S, "name": S, "keep_old": B, "keep_glb": B}, ["source", "block"]),
+    tool("stats", "Tokens each studio-lite tool used, biggest first (days=1).", {"days": I}),
     tool("skill", (
         "Roblox Luau skills on demand. No name: list. name: its SKILL.md. name+file: e.g. references/performance.md. Skills: "
-        "roblox-luau-programming, -reviewer, -testing, -economy, -networking, -profiler, -migration, -crossserver. Load the matching one before that work."
+        "roblox-luau-programming, -reviewer, -testing, -economy, -networking, -profiler, -migration, -crossserver, -animation, -vfx. Load the matching one before that work."
     ), {"name": S, "file": S, "max_chars": I}),
     tool("call", "Any other StudioMCP tool by name (insert_asset, open_cloud_invoke, user_keyboard_input...); studio_id is filled in.",
          {"name": S, "arguments": {"type": "object"}, "max_chars": I}, ["name"]),
     tool("schema", "Input schema of one StudioMCP tool, for call.", {"name": S}, ["name"]),
 ]
 for entry in TOOLS:
-    if entry["name"] in ("skill", "schema"):
+    if entry["name"] != "run":
         entry["inputSchema"]["properties"].pop("studio_id", None)
 
 HANDLERS = {
     "run": tool_run,
+    "steps": tool_steps,
     "play": tool_play,
     "console": features.tool_console,
-    "shot": features.tool_shot,
+    "shot": extras.tool_shot,
+    "export": extras.tool_export,
+    "upload": extras.tool_upload,
+    "push": extras.tool_push,
     "test": features.tool_test,
     "check": features.tool_check,
     "changes": history.tool_changes,
@@ -178,6 +264,7 @@ HANDLERS = {
     "search": features.tool_search,
     "optimize": features.tool_optimize,
     "import_model": features.tool_import_model,
+    "stats": extras.tool_stats,
     "skill": tool_skill,
     "call": tool_call,
     "schema": tool_schema,
@@ -204,6 +291,7 @@ def handle(message):
                 result = handler(params.get("arguments") or {})
             except Exception as error:
                 result = text_result(f"studio-lite: {error}", True)
+            extras.note_usage(params.get("name"), params.get("arguments") or {}, result)
         elif method == "ping":
             result = {}
         else:

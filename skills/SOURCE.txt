@@ -1,1 +1,1 @@
-Bundled from https://github.com/PookiePepelsss/Roblox-Skills at cf9043475481cc090bc793529a9f85cbfb1ad6a1 (2026-12-16)
+Bundled from https://github.com/PookiePepelsss/Roblox-Skills at cf9043475481cc090bc793529a9f85cbfb1ad6a1 (2026-12-16); roblox-luau-animation and roblox-luau-vfx added 2026-12-22 from the installed plugins

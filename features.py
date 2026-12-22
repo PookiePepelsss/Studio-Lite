@@ -8,9 +8,11 @@ import tempfile
 import time
 import zipfile
 
+import extras
 import glb
 import history
-from core import DATA, HERE, clean, collapse_runs, config, fetch_string, long_string, place_key, renumber, run_json, run_luau, studio, text_of, text_result
+import names
+from core import DATA, HERE, clean, collapse_runs, config, fetch_string, fold_paths, long_string, place_key, renumber, run_json, run_luau, studio, text_of, text_result
 
 CHECK = open(os.path.join(HERE, "check.luau"), encoding="utf-8").read()
 QEM = open(os.path.join(HERE, "qem.luau"), encoding="utf-8").read()
@@ -59,6 +61,27 @@ def summarize_console(lines, arguments):
     return lines, order, collapsed[-last:], len(collapsed)
 
 
+PLACE_IN_CODE = re.compile(r"((?:[\w ()-]+\.)+[\w ()-]+):(\d+)")
+
+
+def code_near(lines, studio_id, most=3):
+    """The script lines that errors in the console point at, so nobody has to look them up."""
+    wanted = []
+    for line in lines:
+        for match in PLACE_IN_CODE.finditer(line):
+            spot = (match.group(1).strip(), int(match.group(2)))
+            if spot not in wanted:
+                wanted.append(spot)
+    out = []
+    for path, number in wanted[: most * 2]:
+        ok, text, _ = run_luau(f"local s = path({long_string(path)}) if not s or not s:IsA('LuaSourceContainer') then return '' end return lines(s, {max(1, number - 1)}, {number + 1})", studio_id=studio_id)
+        if ok and text.strip():
+            out.append(path + "\n" + "\n".join(" " + row[:150] for row in text.split("\n")))
+        if len(out) >= most:
+            break
+    return "\ncode:\n" + "\n".join(out) if out else ""
+
+
 def tool_console(arguments):
     studio_id = studio.pick(arguments.get("studio_id"))
     lines, result = console_lines(studio_id)
@@ -68,46 +91,7 @@ def tool_console(arguments):
     lines, order, shown, total = summarize_console(lines, arguments)
     scope = "new since last read" if partial and not arguments.get("all") else "whole log"
     header = f"{len(lines)} lines ({scope}), {len(order)} distinct" + (f", showing last {len(shown)}" if len(shown) < total else "")
-    return text_result(header + "\n" + "\n".join(shown), result.get("isError"), 0)
-
-
-# Screenshots ---------------------------------------------------------------------------------
-
-
-def shrink(part, width, crop=None):
-    try:
-        import base64
-        import io
-
-        from PIL import Image
-
-        image = Image.open(io.BytesIO(base64.b64decode(part["data"]))).convert("RGB")
-        if crop and len(crop) == 4:
-            x0, y0, x1, y1 = (min(max(float(v), 0.0), 1.0) for v in crop)
-            if x1 > x0 and y1 > y0:
-                image = image.crop((round(x0 * image.width), round(y0 * image.height), round(x1 * image.width), round(y1 * image.height)))
-        if 0 < width < image.width:
-            image = image.resize((width, max(1, round(image.height * width / image.width))), Image.LANCZOS)
-        buffer = io.BytesIO()
-        image.save(buffer, "JPEG", quality=82)
-        return {"type": "image", "mimeType": "image/jpeg", "data": base64.b64encode(buffer.getvalue()).decode()}
-    except Exception:
-        return part
-
-
-def tool_shot(arguments):
-    args = {"capture_id": arguments.get("name", f"shot{int(time.time())}")}
-    if "camera" in arguments:
-        args["camera_position"] = arguments["camera"]
-    if "target" in arguments:
-        args["look_at_position"] = arguments["target"]
-    result = studio.call("screen_capture", args, arguments.get("studio_id"))
-    width = int(arguments.get("width", 800))
-    crop = arguments.get("crop")
-    if width > 0 or crop:
-        result = dict(result)
-        result["content"] = [shrink(part, width, crop) if part.get("type") == "image" else part for part in result.get("content", [])]
-    return result
+    return text_result(header + "\n" + "\n".join(shown) + code_near(shown, studio_id), result.get("isError"), 0)
 
 
 # One-call play test --------------------------------------------------------------------------
@@ -137,14 +121,23 @@ def tool_test(arguments):
             report.append(f"[{label}{'' if ok else ' ERROR'}] {text}")
     if arguments.get("after"):
         time.sleep(float(arguments["after"]))
+    pictures = []
+    if ready and arguments.get("shots"):
+        try:
+            taken = extras.tool_shot({"studio_id": studio_id, "views": arguments["shots"], "me": True, "width": arguments.get("width", 400)})
+            pictures = taken["content"]
+        except Exception as error:
+            report.append(f"[shots ERROR] {error}")
     lines, _ = console_lines(studio_id)
     fresh, _ = unseen(studio_id, lines)
     fresh, order, shown, total = summarize_console(fresh, {"errors_only": arguments.get("errors_only"), "filter": arguments.get("filter"), "last": arguments.get("console_lines", 40)})
-    report.append(f"[console] {len(fresh)} new lines, {len(order)} distinct" + (f", last {len(shown)}" if len(shown) < total else "") + (":\n" + "\n".join(shown) if shown else ""))
+    report.append(f"[console] {len(fresh)} new lines, {len(order)} distinct" + (f", last {len(shown)}" if len(shown) < total else "") + (":\n" + "\n".join(shown) + code_near(shown, studio_id) if shown else ""))
     if not arguments.get("keep_playing"):
         stopped = studio.call("start_stop_play", {"is_start": False}, studio_id)
         report.append("Play stopped." if not stopped.get("isError") else "could not stop Play: " + text_of(stopped)[:200])
-    return text_result("\n".join(report), not ready, int(arguments.get("max_chars", 8000)))
+    result = text_result("\n".join(report), not ready, int(arguments.get("max_chars", 8000)))
+    result["content"].extend(pictures)
+    return result
 
 
 # Pre-publish check ---------------------------------------------------------------------------
@@ -169,6 +162,16 @@ def tool_check(arguments):
     }
     code = f"local __slCheckOptions = {long_string(json.dumps(options))}\n{CHECK}"
     ok, text, _ = run_luau(code, studio_id=studio_id)
+    if ok:
+        root, index, *_ = sync(studio_id)
+        inside = tuple(paths or ([arguments["root"]] if arguments.get("root") not in (None, "game") else []))
+        unknown = []
+        for key, info in index.items():
+            if not inside or info["path"] in inside or info["path"].startswith(tuple(p + "." for p in inside)):
+                for line, name in names.undeclared(open(os.path.join(root, key), encoding="utf-8").read()):
+                    unknown.append(f"{info['path']}:{line}  unknown name {name}")
+        if unknown:
+            text = f"{len(unknown)} unknown name(s):\n" + "\n".join(unknown[:60]) + "\n" + text
     return text_result(text, not ok, int(arguments.get("max_chars", 8000)))
 
 
@@ -284,8 +287,8 @@ def tool_search(arguments):
             if regex.search(line):
                 hits.append(f"{info['path']}:{number} {line.strip()[:width]}")
                 if len(hits) >= limit:
-                    return text_result("\n".join(hits) + f"\n(limit {limit} reached)")
-    return text_result("\n".join(hits) if hits else "(no matches)")
+                    return text_result(fold_paths("\n".join(hits)) + f"\n(limit {limit} reached)")
+    return text_result(fold_paths("\n".join(hits)) if hits else "(no matches)")
 
 
 # Mesh optimizer ------------------------------------------------------------------------------
