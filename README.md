@@ -32,6 +32,12 @@ You need Windows, Roblox Studio and Python 3.10 or newer. Nothing else to instal
 - **Play input and animations:** `press` takes short words (`click 900 450`, `hold W 1.5`), `shot` with `anim` and `times` shows an animation frame by frame in one picture
 - **Safer:** `test` refuses to take over a Play session it did not start
 - **Shorter answers:** long decimals are rounded, returned tables print as lines
+- **Debug inside the running game:** `run` with `live=true` uses the same modules as the game; `watch(path, fn)` logs every call with arguments, results, time and caller, without stopping the game
+- **Profiler in one call:** `profile` lists the slowest functions of server and client
+- **Smaller tool list:** 13 tools, about 1,240 tokens instead of 2,350; rarer ones run through `call`, details through `schema`
+- **Mac:** finds StudioMCP in `/Applications/RobloxStudio.app` (not tested on a Mac yet)
+- **Better code:** every script edit is compared with the version before it, and the answer lists only the new problems: type errors, misspelled properties, unused variables, hidden `pcall` failures, old APIs, loops that never wait, work done every frame
+- **Type checker included:** the first edit downloads [luau-lsp](https://github.com/JohnnyMorganz/luau-lsp) 1.71.0 (about 6 MB, SHA-256 checked) into `~/.studio-lite/tools`; `"typecheck": false` in `config.json` turns it off
 - **Fewer calls:** `steps` (several tools in order in one call), `run` with `save_as` and `use` (keep helper code once, use it by name)
 - **Test and stay safe:** `test` (a whole play test in one call), `check` (before publishing), `undo`, `changes`
 - **See more per picture:** `shot` with `around` (one object from 3 sides) or `views` (up to 6 cameras in one picture)

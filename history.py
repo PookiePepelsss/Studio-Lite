@@ -18,14 +18,16 @@ def log_path(place):
 
 
 def record(edits, studio_id=None):
-    """Saves the old text of each edit to disk and appends it to the change log."""
+    """Saves the old text of each edit to disk and appends it to the change log; returns each script's text before its first edit."""
+    first = {}
     if not edits:
-        return
+        return first
     place = place_key(studio_id)
     folder, index = log_path(place)
     for edit in edits:
         old = fetch_string(f"_G.__slUndo and _G.__slUndo[{json.dumps(edit['id'])}] and _G.__slUndo[{json.dumps(edit['id'])}].old", studio_id)
         file = os.path.join(folder, f"{time.strftime('%Y%m%d-%H%M%S')}_{edit['id'][:8]}.luau")
+        first.setdefault(edit["path"], old or "")
         if old is not None:
             with open(file, "w", encoding="utf-8", newline="") as handle:
                 handle.write(old)
@@ -34,6 +36,7 @@ def record(edits, studio_id=None):
             session.append(entry)
             with open(index, "a", encoding="utf-8") as handle:
                 handle.write(json.dumps(entry) + "\n")
+    return first
 
 
 def load_entries(place):

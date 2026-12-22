@@ -62,10 +62,12 @@ def find_studio_mcp():
     override = os.environ.get("STUDIO_MCP_EXE")
     if override and os.path.exists(override):
         return override
-    root = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Roblox", "Versions")
-    found = glob.glob(os.path.join(root, "*", "StudioMCP.exe"))
+    if sys.platform == "darwin":
+        found = [p for p in ("/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP", os.path.expanduser("~/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP")) if os.path.exists(p)]
+    else:
+        found = glob.glob(os.path.join(os.environ.get("LOCALAPPDATA", ""), "Roblox", "Versions", "*", "StudioMCP.exe"))
     if not found:
-        raise RuntimeError("StudioMCP.exe not found under %LOCALAPPDATA%\\Roblox\\Versions; set STUDIO_MCP_EXE")
+        raise RuntimeError("StudioMCP not found; install Roblox Studio or set STUDIO_MCP_EXE to its path")
     return max(found, key=os.path.getmtime)
 
 
@@ -370,7 +372,7 @@ def place_key(studio_id=None):
     return key
 
 
-def fetch_string(expression, studio_id=None, chunk=30000):
+def fetch_string(expression, studio_id=None, chunk=30000, datamodel="Edit"):
     """Reads a long Luau string expression from Studio in chunks (no token cost: it stays in this process)."""
     parts = []
     first = 1
@@ -381,7 +383,7 @@ def fetch_string(expression, studio_id=None, chunk=30000):
             f"while __e < #__v and __e >= {first} do local __b = string.byte(__v, __e + 1) if __b < 0x80 or __b >= 0xC0 then break end __e -= 1 end "
             f"return j({{ s = __v:sub({first}, __e), n = __e + 1, done = __e >= #__v }})"
         )
-        piece = run_json(code, studio_id)
+        piece = run_json(code, studio_id, datamodel)
         if piece is False:
             return None
         parts.append(piece["s"])

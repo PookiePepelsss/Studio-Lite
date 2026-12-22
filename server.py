@@ -17,8 +17,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import extras  # noqa: E402
 import features  # noqa: E402
 import history  # noqa: E402
-import names  # noqa: E402
-from core import DATA, DEFAULT_CHARS, HERE, cap, fetch_string, run_luau, studio, text_of, text_result
+import quality  # noqa: E402
+from core import DATA, DEFAULT_CHARS, HERE, cap, run_luau, studio, text_of, text_result
 
 SKILLS = os.path.join(HERE, "skills")
 out_lock = threading.Lock()
@@ -50,6 +50,9 @@ def tool_run(arguments):
             saved = sorted(f[:-5] for f in os.listdir(LIBRARY)) if os.path.isdir(LIBRARY) else []
             return text_result(f"no saved helper {name}; saved: {', '.join(saved) or 'none'}", True)
         lead.append(open(path, encoding="utf-8").read())
+    if arguments.get("live"):
+        ok, text = extras.run_live("\n".join(lead + [code]), arguments.get("datamodel", "Server"), studio.pick(studio_id), arguments.get("timeout", 30))
+        return text_result(text, not ok, arguments.get("max_chars", DEFAULT_CHARS))
     if arguments.get("save_as"):
         os.makedirs(LIBRARY, exist_ok=True)
         with open(library_file(arguments["save_as"]), "w", encoding="utf-8") as handle:
@@ -62,13 +65,15 @@ def tool_run(arguments):
     note = ""
     if edits:
         try:
-            history.record(edits, studio_id)
+            before = history.record(edits, studio_id)
             note = f"\n[{len(edits)} edit(s) saved for undo]"
-            for path in dict.fromkeys(entry["path"] for entry in edits):
-                for line, name in names.undeclared(fetch_string(f"src({json.dumps(path)})", studio_id) or ""):
-                    note += f"\n[unknown name in {path}:{line}  {name}]"
         except Exception as error:
+            before = {}
             note = f"\n[edits applied, but saving them for undo failed: {error}]"
+        try:
+            note += quality.report(before, studio_id)
+        except Exception as error:
+            note += f"\n[quality check failed: {str(error)[:200]}]"
     key = (code, tuple(lead), arguments.get("datamodel", "Edit"))
     if ok and not edits and len(text) > 600:
         if answers.get(key) == hash(text) and not arguments.get("full"):
@@ -103,6 +108,8 @@ def tool_steps(arguments):
             left = len(steps) - number
             if left:
                 content.append({"type": "text", "text": f"stopped, {left} step(s) not run"})
+            if any(later.get("tool") == "play" and later.get("start") is False for later in steps[number:]):
+                content.append({"type": "text", "text": text_of(tool_play({"start": False}))})
             return {"content": content, "isError": True}
     return {"content": content or [{"type": "text", "text": "done"}], "isError": False}
 
@@ -152,6 +159,8 @@ def tool_call(arguments):
     if not name:
         return text_result("call needs name", True)
     args = dict(arguments.get("arguments") or {})
+    if name in HANDLERS and name != "call":
+        return HANDLERS[name](args)
     explicit = args.pop("studio_id", None)
     result = studio.call(name, args, explicit)
     limit = arguments.get("max_chars", DEFAULT_CHARS)
@@ -160,6 +169,9 @@ def tool_call(arguments):
 
 
 def tool_schema(arguments):
+    for entry in RARE + TOOLS:
+        if entry["name"] == arguments.get("name"):
+            return text_result(entry["description"] + "\n" + json.dumps(entry["inputSchema"], separators=(",", ":")))
     tools = studio.tools()
     for tool in tools:
         if tool["name"] == arguments.get("name"):
@@ -187,22 +199,32 @@ def tool(name, description, properties, required=()):
 
 TOOLS = [
     tool("run", (
-        "Run Luau in Studio. Helpers: path(\"A.B.C\")->Instance; src(s); lines(s,first,last); grep(text,{lua=,root=,limit=,width=}); "
-        "edit(s,{{old,new[,count]},...}) exact replace, count-checked, compile-checked, saved for undo; bounds(model[,relativeTo]); "
-        "tree(inst,depth,limit); outline(s) functions with lines; body(s,name) one whole function; each(root,class,fn) list of fn(d); RS SS SSS SP Players Lighting V3 f(=string.format); returned tables print as lines; parts(inst[,limit]) one line per part (colour, size, mesh, triangles); rec(name,fn) runs fn as one undo step; count(inst,class); hash(text); j(v)->JSON. Script args take an Instance or dotted path. Every returned value "
-        "is shown; long answers are cut at max_chars (6000) and saved whole to a file. save_as=name keeps this code (functions, locals) as a helper; use=[names] puts saved helpers in front."
-    ), {"code": S, "use": SA, "save_as": S, "full": B, "datamodel": {"type": "string", "enum": ["Edit", "Server", "Client"]}, "max_chars": I, "raw": B}, ["code"]),
-    tool("steps", (
-        "Several tools in order in ONE call: steps=[{tool:\"run\",code:...},{tool:\"check\"},{tool:\"wait\",seconds:2},{tool:\"shot\",...}]. Same arguments as each tool. "
-        "Stops at the first error (go_on=true on a step: continue); quiet=true hides a step's text."
-    ), {"steps": {"type": "array", "items": {"type": "object"}}}, ["steps"]),
-    tool("play", "Start (start=true) or stop Play mode.", {"start": B}, ["start"]),
-    tool("console", "Studio output new since the last read (all=true: whole log), repeats collapsed, stack filler dropped (keep_stack). filter, errors_only, last (80).",
-         {"filter": S, "errors_only": B, "last": I, "all": B, "keep_stack": B}),
+        "Run Luau in Studio; every returned value is shown, long answers go to a file. Helpers: path(\"A.B\") src(s) lines(s,a,b) outline(s) body(s,fn) grep(text,{lua,root,limit}) "
+        "edit(s,{{old,new},...}) (exact, checked, undoable) tree(i,depth) parts(i) bounds(m) count(i,class) each(root,class,fn) rec(name,fn) hash j RS SS SSS SP V3 f=string.format. s = Instance or path. "
+        "save_as/use: keep and reuse code by name. live=true (Play; Server or Client): runs inside the game itself, so mod(path) is the module the game uses; "
+        "watch(path,fn) logs each call with arguments, results, time and caller, seen() reads the log, unwatch(); me = the player."
+    ), {"code": S, "live": B, "datamodel": {"type": "string", "enum": ["Edit", "Server", "Client"]}, "use": SA, "save_as": S, "full": B, "timeout": N, "max_chars": I}, ["code"]),
+    tool("steps", "Several tools in order in one call: [{tool:\"run\",code:...},{tool:\"wait\",seconds:2},...]. Stops at an error unless go_on=true; quiet=true hides a step's text.",
+         {"steps": {"type": "array", "items": {"type": "object"}}}, ["steps"]),
+    tool("play", "Start or stop Play.", {"start": B}, ["start"]),
+    tool("test", "Play test in one call: start, run server/client Luau, wait `after` s, take shots (as shot views), new console lines, stop (keep_playing=true: stay).",
+         {"server": S, "client": S, "wait": N, "after": N, "shots": {"type": "array", "items": A}, "filter": S, "errors_only": B, "keep_playing": B, "take_over": B}),
+    tool("console", "Output new since the last read (all=true: everything), repeats folded.", {"filter": S, "errors_only": B, "last": I, "all": B, "keep_stack": B}),
+    tool("profile", "Slowest functions during Play, ms per second.", {"seconds": N, "side": {"type": "string", "enum": ["Server", "Client"]}, "filter": S, "top": I}),
+    tool("press", "Mouse and keys in Play: do=[\"click 900 450\",\"down x y\",\"up x y\",\"right x y\",\"wait 0.7\",\"key E\",\"hold W 1.5\",\"type hi\"].", {"do": SA}, ["do"]),
     tool("shot", (
-        "Screenshot of Studio (Edit or running Play, chosen for you). around=\"path\": frames that object from 3 sides in one picture (best for models). "
-        "views=[[camx,camy,camz,tx,ty,tz],...] up to 6 in one picture (me=true: relative to the player's character). Or camera+target, crop=[x0,y0,x1,y1] fractions. width px per picture (800, sheets 400). changed=true: only what differs from the last picture of this view. anim=id + times=[s,...]: that animation on the player frozen at each moment (Play)."
-    ), {"around": S, "views": {"type": "array", "items": A}, "me": B, "changed": B, "anim": S, "times": A, "camera": A, "target": A, "width": I, "crop": A}),
+        "Picture of Studio. around=path: that object from 3 sides. views=[[cam xyz, target xyz],...] in one sheet (me=true: relative to the player). "
+        "crop fractions. changed=true: only what changed. anim=id + times=[s]: that animation on the player (Play)."
+    ), {"around": S, "views": {"type": "array", "items": A}, "me": B, "changed": B, "anim": S, "times": A, "width": I, "crop": A}),
+    tool("search", "Search all scripts.", {"pattern": S, "regex": B, "case": B, "within": S, "limit": I}, ["pattern"]),
+    tool("check", "Check scripts edited this session, or paths/root: compile, strict, old APIs, unknown names, GUI allow list.", {"paths": SA, "root": S}),
+    tool("skill", "Roblox Luau skills: programming, reviewer, testing, economy, networking, profiler, migration, crossserver, animation, vfx (name=roblox-luau-...; file for a reference). Load before that work.",
+         {"name": S, "file": S}),
+    tool("call", "Rarer tools by name: undo, changes, push, sync, export, upload, optimize, import_model, stats, and every StudioMCP tool (open_cloud_invoke, insert_asset, save_place...). See schema first.",
+         {"name": S, "arguments": {"type": "object"}, "max_chars": I}, ["name"]),
+    tool("schema", "What a tool of call does and takes.", {"name": S}, ["name"]),
+]
+RARE = [
     tool("export", (
         "Write a model's meshes to file.obj+.mtl for Blender (pivot space, part colours). Lists triangles per piece, finds inside-out pieces and flips them (fix=false: leave)."
     ), {"target": S, "file": S, "fix": B}, ["target", "file"]),
@@ -211,20 +233,10 @@ TOOLS = [
         "Write edited scripts back: folder holds changed copies of files from the sync mirror (same names). Skips scripts changed in Studio meanwhile, "
         "compile-checked, saved for undo. create=true also makes new ModuleScripts from A.B.Name.luau."
     ), {"folder": S, "create": B}, ["folder"]),
-    tool("test", (
-        "One-call play test: start Play, wait for the player, run `server` and `client` Luau (helpers included), wait `after` s, "
-        "take `shots` (like shot views, relative to the character), report new console lines (filter, errors_only, console_lines=40), stop Play (keep_playing=true to stay)."
-    ), {"server": S, "client": S, "wait": N, "after": N, "shots": {"type": "array", "items": A}, "width": I, "filter": S, "errors_only": B, "console_lines": I, "keep_playing": B, "take_over": B, "ready_timeout": N}),
-    tool("check", (
-        "Pre-publish check of scripts edited this session (or paths=[...], or root=\"ServerScriptService\"/\"game\"): compiles, --!strict, "
-        "deprecated APIs, comments, GUI names vs the GUI allow list (from ~/.studio-lite/config.json)."
-    ), {"paths": SA, "root": S}),
     tool("changes", "Scripts edited with edit(), newest last (all=true includes earlier sessions).", {"all": B, "last": I}),
     tool("undo", "Undo the last edit (steps=N for more, or id=prefix from changes). Refuses if later edits to that script would be lost unless force=true.",
          {"steps": I, "id": S, "force": B}),
     tool("sync", "Mirror the game's own scripts to ~/.studio-lite/sync/<place> (only changed ones are fetched).", {}),
-    tool("search", "Search the mirrored scripts on this PC (syncs changed ones first; sync=false to skip). regex, case, within=path prefix, limit 60.",
-         {"pattern": S, "regex": B, "case": B, "within": S, "limit": I, "width": I, "sync": B}, ["pattern"]),
     tool("optimize", (
         "Reduce a MeshPart's triangles while keeping its shape: target (default half), max_error (0.0015 of its size), dry_run. "
         "Uploads the new mesh and applies it to every part with the same mesh (same_mesh_everywhere=false: only this part)."
@@ -234,16 +246,7 @@ TOOLS = [
         "fits it to the block's old visible size (fit=\"size\" all axes, or \"width\"), replaces the old visible meshes under Root, "
         "shadows off below shadow_below studs (1.5), solid=[part names] (default the biggest), yaw to turn it, copy=Workspace name."
     ), {"source": S, "block": S, "fit": S, "yaw": N, "shadow_below": N, "solid": SA, "copy": S, "name": S, "keep_old": B, "keep_glb": B}, ["source", "block"]),
-    tool("press", "Mouse and keys in Play: do=[\"click 900 450\",\"down\",\"wait 0.7\",\"up\",\"right x y\",\"key E\",\"hold W 1.5\",\"type hi\"].",
-         {"do": SA}, ["do"]),
     tool("stats", "Tokens each studio-lite tool used, biggest first (days=1).", {"days": I}),
-    tool("skill", (
-        "Roblox Luau skills on demand. No name: list. name: its SKILL.md. name+file: e.g. references/performance.md. Skills: "
-        "roblox-luau-programming, -reviewer, -testing, -economy, -networking, -profiler, -migration, -crossserver, -animation, -vfx. Load the matching one before that work."
-    ), {"name": S, "file": S, "max_chars": I}),
-    tool("call", "Any other StudioMCP tool by name (insert_asset, open_cloud_invoke, user_keyboard_input...); studio_id is filled in.",
-         {"name": S, "arguments": {"type": "object"}, "max_chars": I}, ["name"]),
-    tool("schema", "Input schema of one StudioMCP tool, for call.", {"name": S}, ["name"]),
 ]
 for entry in TOOLS:
     if entry["name"] != "run":
@@ -268,6 +271,7 @@ HANDLERS = {
     "import_model": features.tool_import_model,
     "stats": extras.tool_stats,
     "press": extras.tool_press,
+    "profile": extras.tool_profile,
     "skill": tool_skill,
     "call": tool_call,
     "schema": tool_schema,

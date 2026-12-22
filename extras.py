@@ -10,7 +10,8 @@ import threading
 import time
 
 import history
-from core import DATA, fetch_string, long_string, place_key, run_json, run_luau, send_string, studio, text_of, text_result
+import quality
+from core import DATA, HERE, fetch_string, long_string, place_key, run_json, run_luau, send_string, studio, text_of, text_result
 
 # Screenshots ---------------------------------------------------------------------------------
 
@@ -179,7 +180,7 @@ def tool_press(arguments):
             time.sleep(min(float(rest[1]) if len(rest) > 1 else 1, 20))
             result = studio.call("user_keyboard_input", {"actions": [{"action": "keyUp", "key_code": rest[0]}], "datamodel_type": "Client"}, studio_id)
         elif verb in ("key", "type"):
-            action = {"action": "keyPress", "key_code": rest[0]} if verb == "key" else {"action": "textInput", "text": step[5:]}
+            action = {"action": "keyPress", "key_code": rest[0]} if verb == "key" else {"action": "textInput", "text_inputs": step[5:]}
             result = studio.call("user_keyboard_input", {"actions": [action], "datamodel_type": "Client"}, studio_id)
         else:
             return text_result(f"unknown: {step}", True)
@@ -321,7 +322,7 @@ def tool_push(arguments):
     index = json.load(open(index_path, encoding="utf-8"))
     if os.path.normcase(folder) == os.path.normcase(root):
         return text_result("folder must be a copy, not the mirror itself", True)
-    done, same, problems = [], 0, []
+    done, same, problems, before = [], 0, [], {}
     for name in sorted(os.listdir(folder)):
         if not name.endswith(".luau"):
             continue
@@ -348,7 +349,8 @@ def tool_push(arguments):
             )
         ok, result, edits = run_luau(code, studio_id=studio_id, exact=True)
         if edits:
-            history.record(edits, studio_id)
+            for path, old in history.record(edits, studio_id).items():
+                before.setdefault(path, old)
         if not ok:
             problems.append(f"{name}: {result[:160]}")
             continue
@@ -361,7 +363,103 @@ def tool_push(arguments):
     lines = [f"{len(done)} pushed, {same} unchanged, {len(problems)} not pushed"]
     if done:
         lines.append(", ".join(done))
-    return text_result("\n".join(lines + problems), bool(problems))
+    return text_result("\n".join(lines + problems) + quality.report(before, studio_id), bool(problems))
+
+
+# Live code and profiler ----------------------------------------------------------------------
+
+LIVE = open(os.path.join(HERE, "live.luau"), encoding="utf-8").read().replace("\r\n", "\n")
+LIVE_END = """
+end, function(problem) return tostring(problem) .. "\\n" .. debug.traceback("", 2) end))
+local parts = {}
+for i = 2, got.n do parts[#parts + 1] = show(got[i]) end
+SLOut.Value = string.sub(table.concat(parts, "\\n"), 1, 190000)
+script:SetAttribute("Done", if got[1] then "ok" else "error")
+"""
+LIVE_RUN = """
+local source = {source}
+local onClient = {client}
+local s = Instance.new(if onClient then "LocalScript" else "Script")
+s.Name = "SLLive"
+local out = Instance.new("StringValue")
+out.Name = "Out"
+out.Parent = s
+s.Source = source
+s.Parent = if onClient then Players.LocalPlayer.PlayerScripts else SSS
+local began = os.clock()
+while not s:GetAttribute("Done") and os.clock() - began < {limit} do task.wait() end
+local state, text = s:GetAttribute("Done") or "timeout", out.Value
+s:Destroy()
+return state, text
+"""
+
+
+def run_live(code, datamodel, studio_id, timeout=30):
+    """Runs Luau in the game's own VM during Play, so require() gives the very modules the game uses."""
+    if datamodel not in ("Server", "Client"):
+        return False, "live needs Play and datamodel Server or Client"
+    source = LIVE + code + LIVE_END
+    lead = LIVE.count("\n")
+    ok, why, _ = run_luau(f"local fine, why = loadstring({long_string(source)}) return why or 'ok'", studio_id=studio_id, exact=True)
+    if ok and why.strip() != "ok":
+        return False, re.sub(r"^.*?\]?:(\d+):", lambda m: f"line {int(m.group(1)) - lead}:", why)
+    call = LIVE_RUN.format(source=long_string(source), client=str(datamodel == "Client").lower(), limit=float(timeout))
+    ok, text, _ = run_luau(call, datamodel, studio_id, exact=True)
+    if not ok:
+        return False, text
+    state, _, body = text.partition("\n")
+    body = re.sub(r"(?:[\w.]*SLLive\"?\]?|\[string [^\]]*\]):(\d+)", lambda m: f"line {int(m.group(1)) - lead}", body)
+    if state == "timeout":
+        return False, f"still running after {timeout} s (timeout= for longer); it was stopped. {body}"
+    if state != "ok":
+        body = "\n".join(line for line in body.split("\n") if line.strip() and not re.match(r"line -?\d+ function xpcall|line [0-9]+$", line))
+    return state == "ok", body
+
+
+PROFILE = """
+local service = game:GetService("ScriptProfilerService")
+local player = {player}
+local got
+local link = service.OnNewData:Connect(function(from, json) if (from ~= nil) == (player ~= nil) then got = json end end)
+if player then service:ClientStart(player, 1000) else service:ServerStart(1000) end
+task.wait({seconds})
+if player then service:ClientRequestData(player) else service:ServerRequestData() end
+local began = os.clock()
+while not got and os.clock() - began < 6 do task.wait(0.05) end
+if player then service:ClientStop(player) else service:ServerStop() end
+link:Disconnect()
+assert(got, "the profiler sent no data")
+_G.__slProfile = got
+return #got
+"""
+
+
+def tool_profile(arguments):
+    """Slowest functions of the running game, in ms of work per second."""
+    studio_id = studio.pick(arguments.get("studio_id"))
+    seconds = min(float(arguments.get("seconds", 5)), 30)
+    lines = []
+    for side in [arguments["side"]] if arguments.get("side") else ["Server", "Client"]:
+        ok, text, _ = run_luau(PROFILE.format(player="Players:GetPlayers()[1]" if side == "Client" else "nil", seconds=seconds), "Server", studio_id)
+        if not ok:
+            return text_result(text, True)
+        data = json.loads(fetch_string("_G.__slProfile", studio_id, datamodel="Server"))
+        rows = {}
+        for item in data.get("Functions", []):
+            source = str(item.get("Source") or "")
+            if not source or source.startswith(("[C]", "GC")) or "builtin" in source:
+                continue
+            name = source.rsplit(".", 1)[-1]
+            key = f"{name}:{item.get('Line', '?')} {item.get('Name') or 'body'}"
+            rows[key] = max(rows.get(key, 0), float(item.get("TotalDuration", 0)))
+        wanted = str(arguments.get("filter", "")).lower()
+        top = sorted(((v, k) for k, v in rows.items() if wanted in k.lower()), reverse=True)[: int(arguments.get("top", 12))]
+        lines.append(f"{side}, ms of work per second (1000 = one full core), callees included:")
+        lines += [f"  {v / seconds / UNIT:8.2f}  {k}" for v, k in top] or ["  nothing"]
+    return text_result("\n".join(lines))
+
+
+UNIT = 1000
 
 
 # Usage meter ---------------------------------------------------------------------------------
