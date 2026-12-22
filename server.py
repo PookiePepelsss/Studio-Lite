@@ -189,7 +189,7 @@ TOOLS = [
     tool("run", (
         "Run Luau in Studio. Helpers: path(\"A.B.C\")->Instance; src(s); lines(s,first,last); grep(text,{lua=,root=,limit=,width=}); "
         "edit(s,{{old,new[,count]},...}) exact replace, count-checked, compile-checked, saved for undo; bounds(model[,relativeTo]); "
-        "tree(inst,depth,limit); parts(inst[,limit]) one line per part (colour, size, mesh, triangles); rec(name,fn) runs fn as one undo step; count(inst,class); hash(text); j(v)->JSON. Script args take an Instance or dotted path. Every returned value "
+        "tree(inst,depth,limit); outline(s) functions with lines; body(s,name) one whole function; each(root,class,fn) list of fn(d); RS SS SSS SP Players Lighting V3 f(=string.format); returned tables print as lines; parts(inst[,limit]) one line per part (colour, size, mesh, triangles); rec(name,fn) runs fn as one undo step; count(inst,class); hash(text); j(v)->JSON. Script args take an Instance or dotted path. Every returned value "
         "is shown; long answers are cut at max_chars (6000) and saved whole to a file. save_as=name keeps this code (functions, locals) as a helper; use=[names] puts saved helpers in front."
     ), {"code": S, "use": SA, "save_as": S, "full": B, "datamodel": {"type": "string", "enum": ["Edit", "Server", "Client"]}, "max_chars": I, "raw": B}, ["code"]),
     tool("steps", (
@@ -201,8 +201,8 @@ TOOLS = [
          {"filter": S, "errors_only": B, "last": I, "all": B, "keep_stack": B}),
     tool("shot", (
         "Screenshot of Studio (Edit or running Play, chosen for you). around=\"path\": frames that object from 3 sides in one picture (best for models). "
-        "views=[[camx,camy,camz,tx,ty,tz],...] up to 6 in one picture (me=true: relative to the player's character). Or camera+target, crop=[x0,y0,x1,y1] fractions. width px per picture (800, sheets 400). changed=true: only what differs from the last picture of this view."
-    ), {"around": S, "views": {"type": "array", "items": A}, "me": B, "changed": B, "camera": A, "target": A, "width": I, "crop": A}),
+        "views=[[camx,camy,camz,tx,ty,tz],...] up to 6 in one picture (me=true: relative to the player's character). Or camera+target, crop=[x0,y0,x1,y1] fractions. width px per picture (800, sheets 400). changed=true: only what differs from the last picture of this view. anim=id + times=[s,...]: that animation on the player frozen at each moment (Play)."
+    ), {"around": S, "views": {"type": "array", "items": A}, "me": B, "changed": B, "anim": S, "times": A, "camera": A, "target": A, "width": I, "crop": A}),
     tool("export", (
         "Write a model's meshes to file.obj+.mtl for Blender (pivot space, part colours). Lists triangles per piece, finds inside-out pieces and flips them (fix=false: leave)."
     ), {"target": S, "file": S, "fix": B}, ["target", "file"]),
@@ -214,7 +214,7 @@ TOOLS = [
     tool("test", (
         "One-call play test: start Play, wait for the player, run `server` and `client` Luau (helpers included), wait `after` s, "
         "take `shots` (like shot views, relative to the character), report new console lines (filter, errors_only, console_lines=40), stop Play (keep_playing=true to stay)."
-    ), {"server": S, "client": S, "wait": N, "after": N, "shots": {"type": "array", "items": A}, "width": I, "filter": S, "errors_only": B, "console_lines": I, "keep_playing": B, "ready_timeout": N}),
+    ), {"server": S, "client": S, "wait": N, "after": N, "shots": {"type": "array", "items": A}, "width": I, "filter": S, "errors_only": B, "console_lines": I, "keep_playing": B, "take_over": B, "ready_timeout": N}),
     tool("check", (
         "Pre-publish check of scripts edited this session (or paths=[...], or root=\"ServerScriptService\"/\"game\"): compiles, --!strict, "
         "deprecated APIs, comments, GUI names vs the GUI allow list (from ~/.studio-lite/config.json)."
@@ -234,6 +234,8 @@ TOOLS = [
         "fits it to the block's old visible size (fit=\"size\" all axes, or \"width\"), replaces the old visible meshes under Root, "
         "shadows off below shadow_below studs (1.5), solid=[part names] (default the biggest), yaw to turn it, copy=Workspace name."
     ), {"source": S, "block": S, "fit": S, "yaw": N, "shadow_below": N, "solid": SA, "copy": S, "name": S, "keep_old": B, "keep_glb": B}, ["source", "block"]),
+    tool("press", "Mouse and keys in Play: do=[\"click 900 450\",\"down\",\"wait 0.7\",\"up\",\"right x y\",\"key E\",\"hold W 1.5\",\"type hi\"].",
+         {"do": SA}, ["do"]),
     tool("stats", "Tokens each studio-lite tool used, biggest first (days=1).", {"days": I}),
     tool("skill", (
         "Roblox Luau skills on demand. No name: list. name: its SKILL.md. name+file: e.g. references/performance.md. Skills: "
@@ -265,6 +267,7 @@ HANDLERS = {
     "optimize": features.tool_optimize,
     "import_model": features.tool_import_model,
     "stats": extras.tool_stats,
+    "press": extras.tool_press,
     "skill": tool_skill,
     "call": tool_call,
     "schema": tool_schema,

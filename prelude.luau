@@ -1,6 +1,10 @@
 local HttpService = game:GetService("HttpService")
 local ScriptEditorService = game:GetService("ScriptEditorService")
 local __slEdits = {}
+local __slSource = false
+local RS, SS, SSS = game:GetService("ReplicatedStorage"), game:GetService("ServerStorage"), game:GetService("ServerScriptService")
+local SP, Players, Lighting = game:GetService("StarterPlayer"), game:GetService("Players"), game:GetService("Lighting")
+local V3, f = Vector3.new, string.format
 
 local function path(value)
 	if typeof(value) == "Instance" then return value end
@@ -117,6 +121,7 @@ end
 local function script(target)
 	local inst = path(target)
 	assert(inst and inst:IsA("LuaSourceContainer"), "not a script: " .. tostring(target))
+	__slSource = true
 	return inst.Source, inst
 end
 
@@ -151,6 +156,7 @@ local function scripts(root)
 end
 
 local function grep(pattern, options)
+	__slSource = true
 	options = options or {}
 	local plain = options.lua ~= true
 	local limit = options.limit or 60
@@ -341,4 +347,75 @@ local function parts(target, limit)
 		end
 	end
 	return ("%d parts, %d triangles\n"):format(n, total) .. table.concat(out, "\n")
+end
+
+local function each(target, class, fn)
+	local root = path(target)
+	assert(root, "not found: " .. tostring(target))
+	local out = {}
+	for _, d in { root, unpack(root:GetDescendants()) } do
+		if d:IsA(class) then
+			local value = if fn then fn(d) else d:GetFullName()
+			if value ~= nil then out[#out + 1] = value end
+		end
+	end
+	return out
+end
+
+local function functions(source)
+	local found, row = {}, 0
+	for line in (source .. "\n"):gmatch("(.-)\n") do
+		row += 1
+		local indent, name = line:match("^(%s*)local function ([%w_]+)")
+		if not name then indent, name = line:match("^(%s*)function ([%w_%.:]+)") end
+		if not name then indent, name = line:match("^(%s*)[%a ]-([%w_%.]+) = function%f[%W]") end
+		if name then found[#found + 1] = { name = name, indent = indent, first = row, text = line } end
+	end
+	return found
+end
+
+local function outline(target)
+	local out = {}
+	for _, item in functions(src(target)) do
+		if #item.indent <= 1 then out[#out + 1] = item.first .. " " .. item.name end
+	end
+	return table.concat(out, "\n")
+end
+
+local function body(target, name)
+	local source, picked = src(target), {}
+	for _, item in functions(source) do
+		if item.name == name or item.name:match("[%.:]([%w_]+)$") == name then picked[#picked + 1] = item end
+	end
+	if #picked == 0 then
+		local names = {}
+		for _, item in functions(source) do names[item.name:match("([%w_]+)$")] = true end
+		error("no function " .. name .. "; similar: " .. similar(names, name), 0)
+	end
+	local out = {}
+	for _, item in picked do
+		local row, done = 0, false
+		for line in (source .. "\n"):gmatch("(.-)\n") do
+			row += 1
+			if row >= item.first and not done then
+				out[#out + 1] = row .. " " .. line
+				if (row > item.first and line:match("^" .. item.indent .. "end%f[%W]")) or (row == item.first and line:match("%f[%w]end[%s,%)]*$")) then done = true end
+			end
+		end
+	end
+	return table.concat(out, "\n")
+end
+
+local function __slShow(value, depth)
+	if type(value) ~= "table" then return tostring(value) end
+	depth = depth or 0
+	if depth > 3 then return "{...}" end
+	local out = {}
+	if #value > 0 then
+		for _, item in value do out[#out + 1] = __slShow(item, depth + 1) end
+		return table.concat(out, if depth == 0 then "\n" else " ")
+	end
+	for key, item in value do out[#out + 1] = tostring(key) .. "=" .. __slShow(item, depth + 1) end
+	table.sort(out)
+	return if #out == 0 then "{}" else table.concat(out, if depth == 0 then "\n" else " ")
 end

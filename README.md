@@ -28,6 +28,10 @@ You need Windows, Roblox Studio and Python 3.10 or newer. Nothing else to instal
 ## Tools
 
 - **Work in Studio:** `run` (Luau with built-in helpers), `play`, `console`, `shot`
+- **Read one function, not the file:** `outline(script)` lists functions with line numbers, `body(script, name)` prints one of them
+- **Play input and animations:** `press` takes short words (`click 900 450`, `hold W 1.5`), `shot` with `anim` and `times` shows an animation frame by frame in one picture
+- **Safer:** `test` refuses to take over a Play session it did not start
+- **Shorter answers:** long decimals are rounded, returned tables print as lines
 - **Fewer calls:** `steps` (several tools in order in one call), `run` with `save_as` and `use` (keep helper code once, use it by name)
 - **Test and stay safe:** `test` (a whole play test in one call), `check` (before publishing), `undo`, `changes`
 - **See more per picture:** `shot` with `around` (one object from 3 sides) or `views` (up to 6 cameras in one picture)

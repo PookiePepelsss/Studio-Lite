@@ -99,6 +99,8 @@ def tool_console(arguments):
 
 def tool_test(arguments):
     studio_id = studio.pick(arguments.get("studio_id"))
+    if extras.model_of(studio_id) == "Client" and not arguments.get("take_over"):
+        return text_result("Play is already running, maybe the user is testing. Ask them, or take_over=true if you started it.", True)
     report = []
     baseline, _ = console_lines(studio_id)
     console_seen[studio_id] = baseline

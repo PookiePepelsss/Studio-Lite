@@ -118,9 +118,81 @@ def changes_only(images, arguments, model):
     return out
 
 
+FREEZE = """
+local animator = Players.LocalPlayer.Character:FindFirstChildOfClass("Humanoid").Animator
+if not _G.__slTrack or _G.__slTrackId ~= {id} then
+	if _G.__slTrack then _G.__slTrack:Stop(0) end
+	local animation = Instance.new("Animation")
+	animation.AnimationId = {id}
+	local track = animator:LoadAnimation(animation)
+	track.Priority = Enum.AnimationPriority.Action4
+	track:Play(0)
+	local began = os.clock()
+	while track.Length == 0 and os.clock() - began < 6 do task.wait() end
+	assert(track.Length > 0, "animation did not load")
+	track:AdjustSpeed(0)
+	_G.__slTrack, _G.__slTrackId = track, {id}
+end
+_G.__slTrack.TimePosition = math.min({time}, _G.__slTrack.Length - 0.01)
+task.wait(0.08)
+return _G.__slTrack.Length
+"""
+
+
+def film(arguments, studio_id):
+    """One picture per moment of an animation on the player's own character (Play only)."""
+    asset = str(arguments["anim"])
+    asset = asset if ":" in asset else "rbxassetid://" + asset
+    views, _ = views_of({"views": arguments.get("views") or [[4, 1.6, -7, 0, 0.4, -0.8]], "me": True}, studio_id, "Client")
+    images, length = [], "?"
+    try:
+        for camera, target in views[:2]:
+            for moment in (arguments.get("times") or [0, 0.2, 0.4, 0.6, 0.8, 1])[:12]:
+                ok, length, _ = run_luau(FREEZE.format(id=long_string(asset), time=float(moment)), "Client", studio_id)
+                if not ok:
+                    return text_result(length, True)
+                images.append(picture(studio_id, "Client", camera, target))
+    finally:
+        run_luau("if _G.__slTrack then _G.__slTrack:Stop(0) _G.__slTrack = nil end", "Client", studio_id, helpers=False)
+    return {"content": [{"type": "text", "text": f"length {length}"}, encode(sheet(images, int(arguments.get("width", 260)), True))], "isError": False}
+
+
+def tool_press(arguments):
+    """Mouse and keyboard in short words: click 900 450 | down | up | right 10 20 | key E | hold W 1.5 | type hello | wait 0.5"""
+    studio_id = studio.pick(arguments.get("studio_id"))
+    spot = [600, 400]
+    for step in arguments.get("do") or []:
+        words = step.split()
+        verb, rest = words[0], words[1:]
+        if verb == "wait":
+            time.sleep(min(float(rest[0]), 20))
+            continue
+        if verb in ("click", "down", "up", "right", "move"):
+            if len(rest) >= 2:
+                spot = [float(rest[0]), float(rest[1])]
+            actions = [{"action": "moveTo", "x": spot[0], "y": spot[1]}]
+            if verb != "move":
+                actions.append({"action": {"down": "mouseButtonDown", "up": "mouseButtonUp"}.get(verb, "mouseButtonClick"), "mouse_button": "right" if verb == "right" else "left"})
+            result = studio.call("user_mouse_input", {"actions": actions, "datamodel_type": "Client"}, studio_id)
+        elif verb == "hold":
+            studio.call("user_keyboard_input", {"actions": [{"action": "keyDown", "key_code": rest[0]}], "datamodel_type": "Client"}, studio_id)
+            time.sleep(min(float(rest[1]) if len(rest) > 1 else 1, 20))
+            result = studio.call("user_keyboard_input", {"actions": [{"action": "keyUp", "key_code": rest[0]}], "datamodel_type": "Client"}, studio_id)
+        elif verb in ("key", "type"):
+            action = {"action": "keyPress", "key_code": rest[0]} if verb == "key" else {"action": "textInput", "text": step[5:]}
+            result = studio.call("user_keyboard_input", {"actions": [action], "datamodel_type": "Client"}, studio_id)
+        else:
+            return text_result(f"unknown: {step}", True)
+        if result.get("isError"):
+            return text_result(f"{step}: {text_of(result)[:300]}", True)
+    return text_result("ok")
+
+
 def tool_shot(arguments):
     studio_id = studio.pick(arguments.get("studio_id"))
     model = model_of(studio_id)
+    if arguments.get("anim"):
+        return film(arguments, studio_id)
     views, square = views_of(arguments, studio_id, model)
     if views:
         whole = [picture(studio_id, model, camera, target) for camera, target in views[:6]]

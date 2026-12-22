@@ -23,8 +23,8 @@ HEADER = "local __slPack = table.pack(xpcall(function()"
 FOOTER = (
     "end, function(e) return tostring(e) end))\n"
     "local __slOut = {}\n"
-    "if __slPack[1] then for __i = 2, __slPack.n do __slOut[#__slOut + 1] = tostring(__slPack[__i]) end end\n"
-    f"return \"{META_START}\" .. j({{ ok = __slPack[1], err = (not __slPack[1]) and hint(tostring(__slPack[2])) or nil, edits = __slEdits }}) .. \"{META_END}\" .. table.concat(__slOut, \"\\n\")"
+    "if __slPack[1] then for __i = 2, __slPack.n do __slOut[#__slOut + 1] = __slShow(__slPack[__i]) end end\n"
+    f"return \"{META_START}\" .. j({{ ok = __slPack[1], err = (not __slPack[1]) and hint(tostring(__slPack[2])) or nil, edits = __slEdits, source = __slSource }}) .. \"{META_END}\" .. table.concat(__slOut, \"\\n\")"
 )
 PREFIX = PRELUDE + "\n" + HEADER + "\n"
 OFFSET = PREFIX.count("\n")
@@ -141,6 +141,19 @@ def renumber(text, lead=0):
         return f"line {number}" if number > 0 else "helper"
 
     return re.sub(r"Script 'AssistantCommand', Line (\d+)|AssistantCommand:(\d+)|\[string \"[^\"]*\"\]:(\d+)", shift, text)
+
+
+NOISE = re.compile(r"-?\d+\.\d{5,}(?:[eE][-+]?\d+)?(?![\w.])|-?\d+(?:\.\d+)?e-\d+(?![\w.])")
+
+
+def short_number(match):
+    """0.26087695360183716 -> 0.261; float noise costs tokens and says nothing. Script text is never touched."""
+    value = float(match.group())
+    if abs(value) < 1e-6:
+        return "0"
+    if abs(value) < 0.01:
+        return f"{value:.3g}"
+    return f"{round(value, 3):g}" if abs(value) < 1000 else f"{value:.2f}"
 
 
 def collapse_runs(text):
@@ -324,7 +337,10 @@ def run_luau(code, datamodel="Edit", studio_id=None, helpers=True, exact=False, 
     edits = meta.get("edits") or []
     if not meta.get("ok"):
         return False, collapse_runs(renumber(meta.get("err") or "error", skip)), edits
-    return True, body if exact else fold_paths(collapse_runs(renumber(body, skip))), edits
+    if exact:
+        return True, body, edits
+    body = body if meta.get("source") else NOISE.sub(short_number, body)
+    return True, fold_paths(collapse_runs(renumber(body, skip))), edits
 
 
 def run_json(code, studio_id=None, datamodel="Edit"):
