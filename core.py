@@ -46,6 +46,7 @@ def config():
         "gui_allowlist": None,
         "require_strict": True,
         "no_comments": False,
+        "test_save": None,
     }
     if not os.path.exists(path):
         with open(path, "w", encoding="utf-8") as handle:

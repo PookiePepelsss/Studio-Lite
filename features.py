@@ -12,6 +12,7 @@ import extras
 import glb
 import history
 import names
+import play
 from core import DATA, HERE, clean, collapse_runs, config, fetch_string, fold_paths, long_string, place_key, renumber, run_json, run_luau, studio, text_of, text_result
 
 CHECK = open(os.path.join(HERE, "check.luau"), encoding="utf-8").read()
@@ -99,49 +100,48 @@ def tool_console(arguments):
 
 def tool_test(arguments):
     studio_id = studio.pick(arguments.get("studio_id"))
-    if extras.model_of(studio_id) == "Client" and not arguments.get("take_over"):
+    running = play.mode(studio_id) != "Edit"
+    if running and not arguments.get("take_over"):
         return text_result("Play is already running, maybe the user is testing. Ask them, or take_over=true if you started it.", True)
-    report = []
-    baseline, _ = console_lines(studio_id)
-    console_seen[studio_id] = baseline
-    started = studio.call("start_stop_play", {"is_start": True}, studio_id)
-    if started.get("isError"):
-        return text_result("could not start Play: " + text_of(started)[:300], True)
-    ready = False
-    deadline = time.time() + float(arguments.get("ready_timeout", 45))
-    while time.time() < deadline:
-        ok, text, _ = run_luau("return #game:GetService('Players'):GetPlayers()", datamodel="Server", studio_id=studio_id, helpers=False)
-        if ok and text.strip().isdigit() and int(text.strip()) > 0:
-            ready = True
-            break
-        time.sleep(1)
-    report.append("Play started, player joined." if ready else "Play started, but no player joined within the timeout.")
-    if arguments.get("until"):
-        code = f"local t = os.clock() while os.clock() - t < {float(arguments.get('wait', 20))} do local ok, v = pcall(function() return {arguments['until']} end) if ok and v then return 'met' end task.wait(0.1) end return 'not met'"
-        report.append("[until] " + run_luau(code, datamodel="Server", studio_id=studio_id)[1].strip())
-    else:
-        time.sleep(float(arguments.get("wait", 3)))
-    for label, key, model in (("server", "server", "Server"), ("client", "client", "Client")):
-        if arguments.get(key):
-            ok, text, _ = run_luau(arguments[key], datamodel=model, studio_id=studio_id)
-            report.append(f"[{label}{'' if ok else ' ERROR'}] {text}")
-    if arguments.get("after"):
-        time.sleep(float(arguments["after"]))
-    pictures = []
-    if ready and arguments.get("shots"):
+    report, pictures, failed = [], [], False
+    console_seen[studio_id] = console_lines(studio_id)[0]
+    until = arguments.get("until")
+    session = play.Session(arguments.get("save"), studio_id, 0 if until else float(arguments.get("wait", 3)), float(arguments.get("ready_timeout", 45)))
+    if not running:
         try:
-            taken = extras.tool_shot({"studio_id": studio_id, "views": arguments["shots"], "me": True, "width": arguments.get("width", 400)})
-            pictures = taken["content"]
-        except Exception as error:
-            report.append(f"[shots ERROR] {error}")
-    lines, _ = console_lines(studio_id)
-    fresh, _ = unseen(studio_id, lines)
-    fresh, order, shown, total = summarize_console(fresh, {"errors_only": arguments.get("errors_only"), "filter": arguments.get("filter"), "last": arguments.get("console_lines", 40)})
-    report.append(f"[console] {len(fresh)} new lines, {len(order)} distinct" + (f", last {len(shown)}" if len(shown) < total else "") + (":\n" + "\n".join(shown) + code_near(shown, studio_id) if shown else ""))
-    if not arguments.get("keep_playing"):
-        stopped = studio.call("start_stop_play", {"is_start": False}, studio_id)
-        report.append("Play stopped." if not stopped.get("isError") else "could not stop Play: " + text_of(stopped)[:200])
-    result = text_result("\n".join(report), not ready, int(arguments.get("max_chars", 8000)))
+            session.__enter__()
+        except RuntimeError as problem:
+            return text_result(str(problem), True)
+        report.append("Play started, player joined." + (f" Saves go to {session.save}." if session.save else ""))
+    try:
+        if until:
+            code = f"local t = os.clock() while os.clock() - t < {float(arguments.get('wait', 20))} do local ok, v = pcall(function() return {until} end) if ok and v then return 'met' end task.wait(0.1) end return 'not met'"
+            report.append("[until] " + run_luau(code, datamodel="Server", studio_id=studio_id)[1].strip())
+        for key, model in (("server", "Server"), ("client", "Client")):
+            if arguments.get(key):
+                ok, text, _ = run_luau(arguments[key], datamodel=model, studio_id=studio_id)
+                report.append(f"[{key}{'' if ok else ' ERROR'}] {text}")
+        if arguments.get("press"):
+            report.append("[press] " + text_of(extras.tool_press({"do": arguments["press"], "studio_id": studio_id})))
+        if arguments.get("after"):
+            time.sleep(float(arguments["after"]))
+        if arguments.get("shots"):
+            try:
+                pictures = extras.tool_shot({"studio_id": studio_id, "views": arguments["shots"], "me": True, "width": arguments.get("width", 400)})["content"]
+            except Exception as error:
+                report.append(f"[shots ERROR] {error}")
+        fresh, _ = unseen(studio_id, console_lines(studio_id)[0])
+        fresh, order, shown, total = summarize_console(fresh, {"errors_only": arguments.get("errors_only"), "filter": arguments.get("filter"), "last": arguments.get("console_lines", 40)})
+        report.append(f"[console] {len(fresh)} new lines, {len(order)} distinct" + (f", last {len(shown)}" if len(shown) < total else "") + (":\n" + "\n".join(shown) + code_near(shown, studio_id) if shown else ""))
+    except Exception as error:
+        failed = True
+        report.append(f"[ERROR] {error}")
+    finally:
+        if not arguments.get("keep_playing"):
+            problem = play.stop(studio_id)
+            failed = failed or bool(problem)
+            report.append(problem or "Play stopped." + (" Test save deleted." if session.save else ""))
+    result = text_result("\n".join(report), failed, int(arguments.get("max_chars", 8000)))
     result["content"].extend(pictures)
     return result
 

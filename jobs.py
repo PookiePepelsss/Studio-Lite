@@ -18,6 +18,8 @@ local list, same = %s, %s
 local folder = Instance.new("Folder") folder.Name = "StudioLiteStage" folder.Archivable = false
 local out = {}
 for index, name in list do
+	local plain, yaw = name:match("^(.-)@(%%-?%%d+)$")
+	name = plain or name
 	local source = path(name)
 	assert(source, "not found: " .. name)
 	local model = Instance.new("Model")
@@ -35,6 +37,7 @@ for index, name in list do
 	model.Parent = folder
 	local _, size = model:GetBoundingBox()
 	if same then model:ScaleTo(6 / size.Magnitude) end
+	if yaw then model:PivotTo(CFrame.Angles(0, math.rad(tonumber(yaw) :: number), 0) * model:GetPivot()) end
 	local at = V3(index * 400, 5000, 0)
 	model:TranslateBy(at - model:GetBoundingBox().Position)
 	local _, now = model:GetBoundingBox()
@@ -45,47 +48,122 @@ return j(out)"""
 CLEAR = 'local s = workspace:FindFirstChild("StudioLiteStage") if s then s:Destroy() end return 1'
 
 
-def tool_compare(arguments):
-    from PIL import Image, ImageDraw, ImageFont
-
-    studio_id = studio.pick(arguments.get("studio_id"))
-    items = list(arguments["items"])[:16]
-    angles = [a for a in (arguments.get("angles") or ["corner"]) if a in DIRECTIONS][:4] or ["corner"]
-    same = arguments.get("same_size", True)
+def stage(items, same, studio_id):
     names = "{" + ",".join(long_string(i) for i in items) + "}"
     ok, text, _ = run_luau(STAGE % (names, "true" if same else "false"), studio_id=studio_id, exact=True)
     if not ok:
         run_luau(CLEAR, studio_id=studio_id)
-        return text_result(text, True)
-    boxes = json.loads(text.strip().splitlines()[0])
+        raise RuntimeError(text)
+    return json.loads(text.strip().splitlines()[0])
+
+
+def aim(box, angle, radius, near=1.0, shift=(0.0, 0.0)):
+    """Camera and target for one side of a staged object; near < 1 goes closer, shift moves in half picture widths."""
+    length = math.sqrt(sum(v * v for v in DIRECTIONS[angle]))
+    toward = [v / length for v in DIRECTIONS[angle]]
+    flat = math.hypot(toward[0], toward[2]) or 1
+    right = (toward[2] / flat, 0.0, -toward[0] / flat)
+    up = (toward[1] * right[2] - toward[2] * right[1], toward[2] * right[0] - toward[0] * right[2], toward[0] * right[1] - toward[1] * right[0])
+    distance = max(radius, 0.2) / math.sin(extras.HALF_FOV) * 0.95
+    half = distance * math.tan(extras.HALF_FOV)
+    target = [box[k] + (right[k] * shift[0] + up[k] * shift[1]) * half for k in range(3)]
+    return [target[k] + toward[k] * distance * near for k in range(3)], target
+
+
+def square_shot(studio_id, camera, target, width):
+    from PIL import Image
+
+    shot = extras.picture(studio_id, "Edit", camera, target)
+    side = min(shot.size)
+    left, top = (shot.width - side) // 2, (shot.height - side) // 2
+    return shot.crop((left, top, left + side, top + side)).resize((width, width), Image.LANCZOS)
+
+
+def most_different(first, second, cells=12):
+    """Where two pictures differ most, as (right, up) in half picture widths, and how much on average (0-255)."""
+    from PIL import Image, ImageChops, ImageStat
+
+    apart = ImageChops.difference(first.convert("RGB"), second.convert("RGB")).convert("L")
+    small = apart.resize((cells, cells), Image.BOX)
+    grid = [[small.getpixel((x, y)) for x in range(cells)] for y in range(cells)]
+    best = max(((sum(grid[y + b][x + a] for a in range(4) for b in range(4)), x, y) for x in range(cells - 3) for y in range(cells - 3)))
+    return ((best[1] + 2) / cells * 2 - 1, 1 - (best[2] + 2) / cells * 2), ImageStat.Stat(apart).mean[0]
+
+
+def page_of(cells, columns, width):
+    """One labelled sheet of square pictures: cells are (image, label)."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    page = Image.new("RGB", (columns * width, -(-len(cells) // columns) * (width + 20)), (24, 26, 30))
+    draw, font = ImageDraw.Draw(page), ImageFont.load_default(14)
+    for n, (image, label) in enumerate(cells):
+        left, top = n % columns * width, n // columns * (width + 20)
+        page.paste(image, (left, top))
+        draw.text((left + 4, top + width + 2), label[-width // 8:], fill=(235, 235, 235), font=font)
+    return page
+
+
+def sheets(named, arguments, studio_id):
+    """Pictures of (path, label) rows as image parts, 16 per sheet."""
+    angles = [a for a in (arguments.get("angles") or ["corner"]) if a in DIRECTIONS][:4] or ["corner"]
+    same, width, out = arguments.get("same_size", True), int(arguments.get("width", 300)), []
+    for start in range(0, len(named), 16):
+        part = named[start : start + 16]
+        boxes = stage([path for path, _ in part], same, studio_id)
+        try:
+            time.sleep(float(arguments.get("settle", 3)))
+            reach = max(b[3] for b in boxes)
+            cells = [(square_shot(studio_id, *aim(box, angle, box[3] if same else reach), width), label + (" " + angle if len(angles) > 1 else ""))
+                     for box, (_, label) in zip(boxes, part) for angle in angles]
+        finally:
+            run_luau(CLEAR, studio_id=studio_id)
+        page = page_of(cells, len(angles) if len(angles) > 1 else min(4, len(cells)), width)
+        if arguments.get("file"):
+            stem, end = os.path.splitext(os.path.abspath(arguments["file"]))
+            page.save(stem + (str(start // 16 + 1) if start else "") + end)
+        out.append(extras.encode(page))
+        arguments["boxes"] = arguments.get("boxes", []) + boxes
+    return out
+
+
+def compare_pairs(arguments, studio_id):
+    """Old next to new from the same side, then both again up close where they differ most."""
+    pairs = [list(pair)[:2] for pair in arguments["pairs"]][:6]
+    angles = [a for a in (arguments.get("angles") or ["corner"]) if a in DIRECTIONS][:3] or ["corner"]
+    width, zoom = int(arguments.get("width", 300)), arguments.get("zoom", True)
+    boxes = stage([path for pair in pairs for path in pair], arguments.get("same_size", True), studio_id)
+    cells, notes = [], []
     try:
         time.sleep(float(arguments.get("settle", 3)))
-        reach = max(b[3] for b in boxes)
-        width = int(arguments.get("width", 300))
-        columns = len(angles) if len(angles) > 1 else min(4, len(items))
-        rows = len(items) if len(angles) > 1 else -(-len(items) // columns)
-        page = Image.new("RGB", (columns * width, rows * (width + 20)), (24, 26, 30))
-        draw = ImageDraw.Draw(page)
-        font = ImageFont.load_default(14)
-        for i, box in enumerate(boxes):
-            for a, angle in enumerate(angles):
-                direction = DIRECTIONS[angle]
-                length = math.sqrt(sum(v * v for v in direction))
-                distance = max(box[3] if same else reach, 0.2) / math.sin(extras.HALF_FOV) * 0.95
-                shot = extras.picture(studio_id, "Edit", [box[k] + direction[k] / length * distance for k in range(3)], box[:3])
-                side = min(shot.size)
-                left, top = (shot.width - side) // 2, (shot.height - side) // 2
-                cell = shot.crop((left, top, left + side, top + side)).resize((width, width), Image.LANCZOS)
-                column, row = (a, i) if len(angles) > 1 else (i % columns, i // columns)
-                page.paste(cell, (column * width, row * (width + 20)))
-                label = items[i].split(".")[-1] + (" " + angle if len(angles) > 1 else "")
-                draw.text((column * width + 4, row * (width + 20) + width + 2), label[-width // 8:], fill=(235, 235, 235), font=font)
+        for n, (old, new) in enumerate(pairs):
+            sides = boxes[n * 2], boxes[n * 2 + 1]
+            radius, name = max(side[3] for side in sides), new.split(".")[-1]
+            for angle in angles:
+                views = [square_shot(studio_id, *aim(side, angle, radius), width) for side in sides]
+                spot, apart = most_different(*views)
+                cells += [(views[0], f"{name} OLD {angle}"), (views[1], f"{name} NEW {angle}")]
+                if zoom:
+                    cells += [(square_shot(studio_id, *aim(side, angle, radius, 0.4, spot), width), f"{word} close") for side, word in zip(sides, ("OLD", "NEW"))]
+                notes.append(f"{name} {angle}: old {sides[0][4]:.2f} x {sides[0][5]:.2f} x {sides[0][6]:.2f}, new {sides[1][4]:.2f} x {sides[1][5]:.2f} x {sides[1][6]:.2f}, differs {apart:.1f}/255")
     finally:
         run_luau(CLEAR, studio_id=studio_id)
+    page = page_of(cells, 4 if zoom else 2 * min(2, len(cells) // 2), width)
     if arguments.get("file"):
         page.save(os.path.abspath(arguments["file"]))
-    sizes = "\n".join(f"{n.split('.')[-1]} {b[4]:.2f} x {b[5]:.2f} x {b[6]:.2f}" for n, b in zip(items, boxes))
-    return {"content": [{"type": "text", "text": sizes}, extras.encode(page)], "isError": False}
+    return {"content": [{"type": "text", "text": "\n".join(notes)}, extras.encode(page)], "isError": False}
+
+
+def tool_compare(arguments):
+    studio_id = studio.pick(arguments.get("studio_id"))
+    arguments = dict(arguments)
+    if arguments.get("pairs"):
+        return compare_pairs(arguments, studio_id)
+    items = list(arguments.get("items") or [])[:16]
+    if not items:
+        return text_result("compare needs items or pairs", True)
+    images = sheets([(item, item.split(".")[-1]) for item in items], arguments, studio_id)
+    sizes = "\n".join(f"{n.split('.')[-1]} {b[4]:.2f} x {b[5]:.2f} x {b[6]:.2f}" for n, b in zip(items, arguments["boxes"]))
+    return {"content": [{"type": "text", "text": sizes}] + images, "isError": False}
 
 
 FIND = """

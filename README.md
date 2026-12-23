@@ -28,15 +28,20 @@ You need Windows, Roblox Studio and Python 3.10 or newer. Nothing else to instal
 ## Tools
 
 - **Work in Studio:** `run` (Luau with built-in helpers), `play`, `console`, `shot`
-- **Read one function, not the file:** `outline(script)` lists functions with line numbers, `body(script, name)` prints one of them
+- **Ask by topic:** `read` with `?playtime save` finds the code about those words in all scripts, best first, rare words count more. Lines already shown are left out
+- **Read only what matters:** `read` takes several requests at once: `Shop.buy` (one function), `Shop:40-80`, `Shop~price` (lines with that text and the function they are in) or `Shop` (list of functions). Lines shown in the last 45 minutes are skipped if they did not change
+- **New models, step by step:** `model` (through `call`) with `look` splits a pile of loose parts into objects and shows every part in its own test colour, `name` groups, names and colours them, `fit` scales them to the old ones, `place` swaps them into a block and its held tool, undoable
+- **Old next to new:** `compare` with `pairs` shows both from the same side, plus a close-up where they differ most
 - **Whole jobs in one line:** `compare` copies objects to an empty spot, takes a labelled picture sheet (any of 8 angles) and cleans up. `uses` lists every object and script line with an asset id and who made it. `swap` replaces an asset everywhere, undoable. `upload` takes models, sounds, images and animations. `test` can wait `until` a condition is true.
 - **From a shell or script:** `python sl.py compare '{"items":["RS.Blocks.torch"]}' -o out.jpg`, or `from sl import *` for `lua(code)` and `tool(name, ...)`.
-- **Play input and animations:** `press` takes short words (`click 900 450`, `hold W 1.5`), `shot` with `anim` and `times` shows an animation frame by frame in one picture
-- **Safer:** `test` refuses to take over a Play session it did not start
+- **Play input and animations:** `press` takes short words (`click Buy` finds a button by its text, `click 900 450`, `hold W 1.5`), `shot` with `anim` and `times` shows an animation frame by frame in one picture
+- **Safer Play:** nothing takes over a Play session you started, and Play is only started once Studio has really closed the last one (starting too early jams Studio)
+- **Play tests on a throwaway save:** `test` with `save=Name` sends the game's saves to a test store and deletes it at the end, even after a crash. In a script: `with Session("Name") as game:` gives `server`, `client`, `click`, `shot` and `rejoin`
+- **Save the place:** `call` with `save` does what Ctrl+S does, and never publishes
 - **Shorter answers:** long decimals are rounded, returned tables print as lines
 - **Debug inside the running game:** `run` with `live=true` uses the same modules as the game; `watch(path, fn)` logs every call with arguments, results, time and caller, without stopping the game
 - **Profiler in one call:** `profile` lists the slowest functions of server and client
-- **Smaller tool list:** 14 tools, about 1,460 tokens instead of 2,350; rarer ones run through `call`, details through `schema`
+- **Small tool list:** 15 tools, about 1,700 tokens; rarer ones run through `call`, details through `schema`
 - **Mac:** finds StudioMCP in `/Applications/RobloxStudio.app` (not tested on a Mac yet)
 - **Better code:** every script edit is compared with the version before it, and the answer lists only the new problems: type errors, misspelled properties, unused variables, hidden `pcall` failures, old APIs, loops that never wait, work done every frame
 - **Type checker included:** the first edit downloads [luau-lsp](https://github.com/JohnnyMorganz/luau-lsp) 1.71.0 (about 6 MB, SHA-256 checked) into `~/.studio-lite/tools`; `"typecheck": false` in `config.json` turns it off
@@ -48,6 +53,19 @@ You need Windows, Roblox Studio and Python 3.10 or newer. Nothing else to instal
 - **More:** `skill` (Roblox Luau skills), `call` and `schema` (any other Studio MCP tool)
 
 ## Token use
+
+**Same jobs, before and after** (measured 2026-12-23 on a real game with 446 scripts, tokens in and out):
+
+| Job | Roblox's Studio MCP | Studio Lite before this update | Studio Lite now |
+|---|---|---|---|
+| Find and read the code about 3 topics | 15,186 (74 calls) | 10,338 (6 calls) | **6,686 (3 calls)** |
+| Compare two models, with close-ups | 7,279 (6 calls) | 1,574 (1 call, one big picture instead of close-ups) | **549 (1 call)** |
+
+All three end up with the same code. The older ways were given the right line numbers for free, which real
+use does not have. Text counts as characters / 4, pictures as width x height / 750; the fixed cost of the tool
+lists is left out. One run on one game, so take it as a guide. Repeat it on your place with `docs/benchmark.py`.
+
+**A whole long session:**
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/tokens-dark.svg">
@@ -87,7 +105,7 @@ copy. Smaller results also mean less for the model to read each time.
 
 - **What it can change:** only what you or your AI ask for. `run` executes the Luau it is given in
   your open Studio, the same as Roblox's Studio MCP. Nothing is published to Roblox; you publish
-  your place yourself.
+  your place yourself. `save` stores a new place version, so an AI should only use it when you ask.
 - **Undo:** every `edit()` saves the script's previous text on your PC before writing, so `undo`
   can put it back even after Studio restarts. Edits made other ways (plain `Source =` writes,
   Roblox's own tools) are not covered.
@@ -126,7 +144,9 @@ copy. Smaller results also mean less for the model to read each time.
   "places": null,
   "gui_allowlist": null,
   "require_strict": true,
-  "no_comments": false
+  "no_comments": false,
+  "test_save": null,
+  "ignore": []
 }
 ```
 
@@ -134,6 +154,17 @@ copy. Smaller results also mean less for the model to read each time.
 - `places`: place ids to prefer when several Studios are open. Without it, the one place synced before is used.
 - `gui_allowlist`: dotted path of a script listing allowed GUI names, checked by `check`.
 - `require_strict`, `no_comments`: rules for `check`.
+- `ignore`: scripts whose path contains one of these words are left out of topic reading (old copies, plugins).
+- `test_save`: how your game is told to use a test store, for `test` with `save`. Your game reads the attribute when Play starts and, only in Studio, opens stores named `<value>_<store>` instead of the real ones:
+
+  ```json
+  "test_save": {
+    "attribute": "ServerStorage.TestSave",
+    "prefix": "Test_",
+    "stores": ["PlayerData"],
+    "keys": ["player_{user}"]
+  }
+  ```
 
 Undo copies, the change log and the script mirror live under `~/.studio-lite/` too.
 
@@ -183,9 +214,11 @@ take room in every session. Keep Studio's own MCP setting on.
 
 ## Files
 
-- `server.py`, `core.py`, `history.py`, `features.py`, `extras.py`, `jobs.py`, `names.py`, `glb.py`: the server. `sl.py`: the same tools from a shell or script.
+- `server.py`, `core.py`, `history.py`, `features.py`, `extras.py`, `jobs.py`, `models.py`, `names.py`, `glb.py`, `play.py`, `reader.py`, `quality.py`, `typecheck.py`: the server. `sl.py`: the same tools from a shell or script.
 - `prelude.luau`, `check.luau`, `qem.luau`: Luau that runs inside Studio.
 - `skills/`: the bundled Roblox Luau skills.
+- `tests/`: `python -m unittest discover tests`, no Studio needed.
+- `docs/benchmark.py`: the before and after test above, for your own place.
 - `docs/charts.py`: rebuilds the charts in `docs/images/`.
 
 ## License

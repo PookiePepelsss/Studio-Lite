@@ -13,6 +13,7 @@ local function path(value)
 	local rest = value:gsub("^game%.", "")
 	local short = { RS = "ReplicatedStorage", SSS = "ServerScriptService", SS = "ServerStorage", SP = "StarterPlayer" }
 	rest = rest:gsub("^(%u+)%f[%.%z]", short)
+	rest = rest:gsub("^workspace%f[%.%z]", "Workspace")
 	while rest ~= "" do
 		local found = nil
 		for _, child in node:GetChildren() do

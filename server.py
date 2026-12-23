@@ -1,8 +1,8 @@
 """Studio Lite: a small MCP server that drives Roblox Studio with far fewer tokens.
 
 It starts its own copy of Roblox's StudioMCP.exe, talks to it over stdio, and offers compact tools:
-run, play, console, shot, test, check, changes, undo, sync, search, optimize, import_model, skill,
-call and schema. Plain Python 3 standard library (Pillow optional, for smaller screenshots).
+run, read, play, test, console, shot, press, compare, check, search, skill, steps, profile, call
+(rarer tools: undo, save, upload, optimize, ...) and schema. Plain Python 3 standard library (Pillow optional, for smaller screenshots).
 """
 
 import json
@@ -16,9 +16,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import extras  # noqa: E402
 import jobs  # noqa: E402
+import models  # noqa: E402
 import features  # noqa: E402
 import history  # noqa: E402
+import play  # noqa: E402
 import quality  # noqa: E402
+import reader  # noqa: E402
 from core import DATA, DEFAULT_CHARS, HERE, cap, run_luau, studio, text_of, text_result
 
 SKILLS = os.path.join(HERE, "skills")
@@ -116,8 +119,22 @@ def tool_steps(arguments):
 
 
 def tool_play(arguments):
-    result = studio.call("start_stop_play", {"is_start": bool(arguments.get("start", True))}, arguments.get("studio_id"))
-    return text_result(text_of(result)[:500], result.get("isError"))
+    studio_id = studio.pick(arguments.get("studio_id"))
+    starting = arguments.get("start", True)
+    if starting and play.mode(studio_id) != "Edit":
+        return text_result("Play is already running, maybe the user is testing.", True)
+    problem = play.start(studio_id) if starting else play.stop(studio_id)
+    return text_result(problem or ("Play started, player joined." if starting else "Play stopped."), bool(problem))
+
+
+def tool_save(arguments):
+    """Saves the open place like Ctrl+S. It never publishes."""
+    studio_id = studio.pick(arguments.get("studio_id"))
+    if play.mode(studio_id) != "Edit" or play.still_stopping():
+        return text_result("not saved: Play is running or still closing", True)
+    result = studio.call("save_place", {"notes": arguments["notes"]} if arguments.get("notes") else {}, studio_id)
+    text = text_of(result)
+    return text_result(text[:600], result.get("isError") or not re.search(r"\b(Saved|NotNeeded)\b", text))
 
 
 def skill_list():
@@ -205,29 +222,39 @@ TOOLS = [
         "save_as/use: keep and reuse code by name. live=true (Play; Server or Client): runs inside the game itself, so mod(path) is the module the game uses; "
         "watch(path,fn) logs each call with arguments, results, time and caller, seen() reads the log, unwatch(); me = the player."
     ), {"code": S, "live": B, "datamodel": {"type": "string", "enum": ["Edit", "Server", "Client"]}, "use": SA, "save_as": S, "full": B, "timeout": N, "max_chars": I}, ["code"]),
+    tool("read", (
+        "Read parts of several scripts in one call. items: \"?word word\" (the code about a topic in all scripts, best first), \"Script\" (list of functions), \"Script.fn\", \"Script:120-180\", \"Script~text\" (lines with it). "
+        "Script = name or path ending. Lines shown in the last 45 min are skipped if unchanged; again=true shows them."
+    ), {"items": SA, "again": B, "max_chars": I}, ["items"]),
     tool("steps", "Several tools in order in one call: [{tool:\"run\",code:...},{tool:\"wait\",seconds:2},...]. Stops at an error unless go_on=true; quiet=true hides a step's text.",
          {"steps": {"type": "array", "items": {"type": "object"}}}, ["steps"]),
     tool("play", "Start or stop Play.", {"start": B}, ["start"]),
-    tool("test", "Play test in one call: start, run server/client Luau, wait `after` s (until=Luau condition on the server instead of wait), take shots (as shot views), new console lines, stop (keep_playing=true: stay).",
-         {"server": S, "client": S, "wait": N, "until": S, "after": N, "shots": {"type": "array", "items": A}, "filter": S, "errors_only": B, "keep_playing": B, "take_over": B}),
+    tool("test", "Play test in one call: start, run server/client Luau, press (as press), wait `after` s (until=Luau condition on the server instead of wait), take shots (as shot views), new console lines, stop (keep_playing=true: stay). save=Name: throwaway save, deleted at the end.",
+         {"server": S, "client": S, "press": SA, "save": S, "wait": N, "until": S, "after": N, "shots": {"type": "array", "items": A}, "filter": S, "errors_only": B, "keep_playing": B, "take_over": B}),
     tool("console", "Output new since the last read (all=true: everything), repeats folded.", {"filter": S, "errors_only": B, "last": I, "all": B, "keep_stack": B}),
     tool("profile", "Slowest functions during Play, ms per second.", {"seconds": N, "side": {"type": "string", "enum": ["Server", "Client"]}, "filter": S, "top": I}),
-    tool("press", "Mouse and keys in Play: do=[\"click 900 450\",\"down x y\",\"up x y\",\"right x y\",\"wait 0.7\",\"key E\",\"hold W 1.5\",\"type hi\"].", {"do": SA}, ["do"]),
+    tool("press", "Mouse and keys in Play: do=[\"click 900 450\",\"click Buy\" (button by text or Name, \"Buy #2\"),\"down x y\",\"up x y\",\"right x y\",\"wait 0.7\",\"key E\",\"hold W 1.5\",\"type hi\"].", {"do": SA}, ["do"]),
     tool("shot", (
         "Picture of Studio. around=path: that object from 3 sides. views=[[cam xyz, target xyz],...] in one sheet (me=true: relative to the player). "
         "crop fractions. changed=true: only what changed. anim=id + times=[s]: that animation on the player (Play)."
     ), {"around": S, "views": {"type": "array", "items": A}, "me": B, "changed": B, "anim": S, "times": A, "width": I, "crop": A}),
-    tool("compare", "Labelled picture sheet of several objects (paths), copied to an empty spot and removed after. angles: corner front back left right top below behind. same_size=false: real proportions.",
-         {"items": SA, "angles": SA, "same_size": B, "width": I}, ["items"]),
+    tool("compare", "Labelled picture sheet of several objects (paths; path@90 turns it), copied to an empty spot. pairs=[[old,new]]: side by side plus a close-up where they differ. angles: corner front back left right top below behind. same_size=false: real proportions.",
+         {"items": SA, "pairs": {"type": "array", "items": SA}, "angles": SA, "same_size": B, "width": I, "file": S}),
     tool("search", "Search all scripts.", {"pattern": S, "regex": B, "case": B, "within": S, "limit": I}, ["pattern"]),
     tool("check", "Check scripts edited this session, or paths/root: compile, strict, old APIs, unknown names, GUI allow list.", {"paths": SA, "root": S}),
     tool("skill", "Roblox Luau skills: programming, reviewer, testing, economy, networking, profiler, migration, crossserver, animation, vfx (name=roblox-luau-...; file for a reference). Load before that work.",
          {"name": S, "file": S}),
-    tool("call", "Rarer tools by name: undo, changes, uses, swap, push, sync, export, upload, optimize, import_model, stats, and every StudioMCP tool (open_cloud_invoke, insert_asset, save_place...). See schema first.",
+    tool("call", "Rarer tools by name: save, undo, changes, uses, swap, model (new models), push, sync, export, upload, optimize, import_model, stats, and every StudioMCP tool (open_cloud_invoke, insert_asset...). See schema first.",
          {"name": S, "arguments": {"type": "object"}, "max_chars": I}, ["name"]),
     tool("schema", "What a tool of call does and takes.", {"name": S}, ["name"]),
 ]
 RARE = [
+    tool("model", (
+        "New models, by step. look: splits a pile of parts into objects G1.. (touching parts), lists parts, picture with a test colour per part. "
+        "name: groups={G1:{name,parts:{\"Cube.01\":\"Blanket f0665e [Material]\"}}}. fit: scales to the old one's size (like=old, or a folder of olds by name; mode fit=same floor space, height, size, stretch). "
+        "place: into=[block, tool] swaps the visible parts for the new ones, same spot and direction, held one welded; turn=degrees, dry_run."
+    ), {"action": {"type": "string", "enum": ["look", "name", "fit", "place"]}, "target": S, "groups": {"type": "object"}, "like": S, "into": SA, "mode": S, "modes": {"type": "object"}, "turn": N, "dry_run": B, "force": B, "gap": N}, ["action", "target"]),
+    tool("save", "Save the open place, like Ctrl+S. Never publishes. Only when the user asked to save; each save is a new place version. notes=title for it.", {"notes": S}),
     tool("export", (
         "Write a model's meshes to file.obj+.mtl for Blender (pivot space, part colours). Lists triangles per piece, finds inside-out pieces and flips them (fix=false: leave)."
     ), {"target": S, "file": S, "fix": B}, ["target", "file"]),
@@ -260,6 +287,8 @@ for entry in TOOLS:
 
 HANDLERS = {
     "run": tool_run,
+    "read": reader.tool_read,
+    "save": tool_save,
     "steps": tool_steps,
     "play": tool_play,
     "console": features.tool_console,
@@ -268,6 +297,7 @@ HANDLERS = {
     "upload": jobs.tool_upload,
     "compare": jobs.tool_compare,
     "uses": jobs.tool_uses,
+    "model": models.tool_model,
     "swap": jobs.tool_swap,
     "push": extras.tool_push,
     "test": features.tool_test,

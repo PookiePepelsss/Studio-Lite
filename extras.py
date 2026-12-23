@@ -158,8 +158,56 @@ def film(arguments, studio_id):
     return {"content": [{"type": "text", "text": f"length {length}"}, encode(sheet(images, int(arguments.get("width", 260)), True))], "isError": False}
 
 
+FIND_BUTTON = """
+local wanted, nth = {wanted}, {nth}
+local gui = game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui")
+local function visible(o)
+	while o and o ~= gui do
+		if o:IsA("GuiObject") and not o.Visible then return false end
+		if o:IsA("LayerCollector") and not o.Enabled then return false end
+		o = o.Parent
+	end
+	return true
+end
+local function labels(b)
+	local out = {{ b.Name }}
+	for _, d in {{ b, unpack(b:GetDescendants()) }} do
+		if (d:IsA("TextLabel") or d:IsA("TextButton")) and d.Text ~= "" then out[#out + 1] = d.Text end
+	end
+	return out
+end
+local began = os.clock()
+repeat
+	local hits, seen = {{}}, {{}}
+	for _, b in gui:GetDescendants() do
+		if b:IsA("GuiButton") and b.AbsoluteSize.X > 1 and visible(b) then
+			local names = labels(b)
+			seen[#seen + 1] = names[2] or names[1]
+			if table.find(names, wanted) then hits[#hits + 1] = b end
+		end
+	end
+	if hits[nth] then
+		local at = hits[nth].AbsolutePosition + hits[nth].AbsoluteSize / 2
+		return math.floor(at.X) .. " " .. math.floor(at.Y)
+	end
+	if os.clock() - began > 5 then return "none " .. table.concat(seen, ", "):sub(1, 600) end
+	task.wait(0.2)
+until false
+"""
+
+
+def spot_of(name, studio_id):
+    """Screen position of a visible button, by its text or Name; "Info #2" means the second one. Waits up to 5 s for it."""
+    match = re.fullmatch(r"(.+?)\s+#(\d+)", name)
+    wanted, nth = (match.group(1), int(match.group(2))) if match else (name, 1)
+    ok, text, _ = run_luau(FIND_BUTTON.format(wanted=long_string(wanted), nth=nth), "Client", studio_id, exact=True)
+    if not ok or text.startswith("none"):
+        raise RuntimeError(f"no visible button {name}; there are: {text[5:]}" if ok else text[:300])
+    return [float(number) for number in text.split()]
+
+
 def tool_press(arguments):
-    """Mouse and keyboard in short words: click 900 450 | down | up | right 10 20 | key E | hold W 1.5 | type hello | wait 0.5"""
+    """Mouse and keyboard in short words: click 900 450 | click Buy | down | up | right 10 20 | key E | hold W 1.5 | type hello | wait 0.5"""
     studio_id = studio.pick(arguments.get("studio_id"))
     spot = [600, 400]
     for step in arguments.get("do") or []:
@@ -169,8 +217,10 @@ def tool_press(arguments):
             time.sleep(min(float(rest[0]), 20))
             continue
         if verb in ("click", "down", "up", "right", "move"):
-            if len(rest) >= 2:
+            if len(rest) == 2 and all(re.fullmatch(r"-?\d+(\.\d+)?", word) for word in rest):
                 spot = [float(rest[0]), float(rest[1])]
+            elif rest:
+                spot = spot_of(" ".join(rest), studio_id)
             actions = [{"action": "moveTo", "x": spot[0], "y": spot[1]}]
             if verb != "move":
                 actions.append({"action": {"down": "mouseButtonDown", "up": "mouseButtonUp"}.get(verb, "mouseButtonClick"), "mouse_button": "right" if verb == "right" else "left"})
@@ -389,13 +439,14 @@ s.Parent = if onClient then Players.LocalPlayer.PlayerScripts else SSS
 local began = os.clock()
 while not s:GetAttribute("Done") and os.clock() - began < {limit} do task.wait() end
 local state, text = s:GetAttribute("Done") or "timeout", out.Value
-s:Destroy()
+if state == "timeout" then s:Destroy() else s.Name = "SLLiveDone" end
 return state, text
 """
 
 
 def run_live(code, datamodel, studio_id, timeout=30):
-    """Runs Luau in the game's own VM during Play, so require() gives the very modules the game uses."""
+    """Runs Luau in the game's own VM during Play, so require() gives the very modules the game uses.
+    The script stays until Play ends: destroying it would cut every connection the code led to."""
     if datamodel not in ("Server", "Client"):
         return False, "live needs Play and datamodel Server or Client"
     source = LIVE + code + LIVE_END
