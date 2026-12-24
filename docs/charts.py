@@ -92,7 +92,7 @@ def calls_chart(m):
 
 def main():
     os.makedirs(OUT, exist_ok=True)
-    for name, build in (("tokens", tokens_chart), ("calls", calls_chart)):
+    for name, build in (("tokens-before-after", tokens_chart), ("calls-before-after", calls_chart)):
         for mode, palette in MODES.items():
             content, _ = build(palette)
             with open(os.path.join(OUT, f"{name}-{mode}.svg"), "w", encoding="utf-8") as handle:

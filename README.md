@@ -12,13 +12,13 @@ turns whole jobs, like a play test or a model swap, into one call.
 ## Before and after
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/tokens-dark.svg">
-  <img alt="Tokens for the same work: 1,001,001 with Roblox's Studio MCP, 268,215 with Studio Lite" src="docs/images/tokens-light.svg" width="760">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/tokens-before-after-dark.svg">
+  <img alt="Tokens for the same work: 1,001,001 with Roblox's Studio MCP, 268,215 with Studio Lite" src="docs/images/tokens-before-after-light.svg" width="760">
 </picture>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/calls-dark.svg">
-  <img alt="Calls for the same work: 2,300 with Roblox's Studio MCP, 480 with Studio Lite" src="docs/images/calls-light.svg" width="760">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/calls-before-after-dark.svg">
+  <img alt="Calls for the same work: 2,300 with Roblox's Studio MCP, 480 with Studio Lite" src="docs/images/calls-before-after-light.svg" width="760">
 </picture>
 
 Measured over a million tokens in a generated test place. In one long real session it saved about half. The tools
