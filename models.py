@@ -59,6 +59,7 @@ local function scaled(p, times, middle)
 end
 local function factor(new, old, mode)
 	local q = old / new
+	if mode == "none" then return Vector3.one end
 	if mode == "stretch" then return q end
 	return Vector3.one * (if mode == "height" then q.Y elseif mode == "size" then math.min(q.X, q.Y, q.Z) else math.min(q.X, q.Z))
 end
@@ -203,8 +204,8 @@ def tool_model(arguments):
     studio_id = studio.pick(arguments.get("studio_id"))
     gap = float(arguments.get("gap", 0.05))
     mode = arguments.get("mode", "fit")
-    if mode not in ("fit", "height", "size", "stretch"):
-        return text_result("mode is fit, height, size or stretch", True)
+    if mode not in ("fit", "height", "size", "stretch", "none"):
+        return text_result("mode is fit, height, size, stretch or none (as it is)", True)
     if action == "look":
         run_luau(LOOK_END, studio_id=studio_id)
         try:

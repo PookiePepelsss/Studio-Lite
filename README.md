@@ -54,16 +54,34 @@ You need Windows, Roblox Studio and Python 3.10 or newer. Nothing else to instal
 
 ## Token use
 
-**Same jobs, before and after** (measured 2026-12-23 on a real game with 446 scripts, tokens in and out):
+**Ten jobs, done both ways** (measured 2026-12-24 in a generated test place: 202 scripts, about 32,000 lines,
+18 models). Tokens in and out per round, calls in brackets:
 
-| Job | Roblox's Studio MCP | Studio Lite before this update | Studio Lite now |
+| Job | Roblox's Studio MCP | Studio Lite | Tokens |
 |---|---|---|---|
-| Find and read the code about 3 topics | 15,186 (74 calls) | 10,338 (6 calls) | **6,686 (3 calls)** |
-| Compare two models, with close-ups | 7,279 (6 calls) | 1,574 (1 call, one big picture instead of close-ups) | **549 (1 call)** |
+| Find the code about 10 topics | 6,941 (52) | **2,244** (10) | -68% |
+| Read 10 functions, later again | 4,498 (20) | **1,953** (2) | -57% |
+| Read one script top to bottom | 1,359 (1) | **1,067** (1) | -21% |
+| List the functions of 8 scripts | 491 (1) | **467** (1) | -5% |
+| Change 6 scripts and undo it | 720 (12) | **346** (2) | -52% |
+| Replace an image in 12 objects and 3 scripts | 352 (2) | **161** (2) | -54% |
+| Compare 2 pairs of models up close | 13,314 (8) | **1,092** (1) | -92% |
+| Look at 6 places on the map | 9,965 (6) | **733** (1) | -93% |
+| Sort, name and size 58 loose parts | 7,293 (5) | **4,390** (3) | -40% |
+| Play test with 3 pictures | 5,112 (8) | **486** (1) | -90% |
+| **All 10 jobs** | 50,043 (115) | **12,939** (24) | **-74%** |
 
-All three end up with the same code. The older ways were given the right line numbers for free, which real
-use does not have. Text counts as characters / 4, pictures as width x height / 750; the fixed cost of the tool
-lists is left out. One run on one game, so take it as a guide. Repeat it on your place with `docs/benchmark.py`.
+That is 51% less text and 87% less in pictures. The average of 5 rounds, each with other scripts, functions and
+models. Both ways ended with the same result every time. An earlier run of 20 rounds, before the latest fixes, came to
+1,001,001 against 268,215 tokens.
+
+- **Kind to the Studio MCP:** it was given the right line numbers and ready-made scripts for free, which real use does not have.
+- **Slower inside the tools:** 34 against 22 seconds per round. Studio Lite checks every edit with a type checker and
+  takes more, smaller pictures. The time an AI needs between calls is not counted, and there are far fewer calls.
+- **Not counted:** the fixed cost of the tool lists. Text counts as characters / 4, pictures as width x height / 750.
+
+Repeat it: open a new Baseplate, then `python docs/bench_place.py` and `python docs/benchmark.py --rounds 5`.
+For your own place there is `--topics` and `--pair`.
 
 **A whole long session:**
 
@@ -131,7 +149,7 @@ copy. Smaller results also mean less for the model to read each time.
 - It depends on Roblox's `StudioMCP.exe`. If Roblox changes that program a lot, Studio Lite may need an update.
 - Screenshots are shrunk to 800 px by default; pass `width: 0` or `crop` when detail matters.
 - A Studio MCP tool not wrapped by Studio Lite needs one `schema` lookup before its first `call`.
-- Token and speed figures come from one long real session; your savings depend on how you work.
+- Token figures come from a generated test place and one long real session; your savings depend on how you work.
 
 ## Configuration
 
@@ -218,7 +236,7 @@ take room in every session. Keep Studio's own MCP setting on.
 - `prelude.luau`, `check.luau`, `qem.luau`: Luau that runs inside Studio.
 - `skills/`: the bundled Roblox Luau skills.
 - `tests/`: `python -m unittest discover tests`, no Studio needed.
-- `docs/benchmark.py`: the before and after test above, for your own place.
+- `docs/benchmark.py`, `docs/bench_jobs.py`, `docs/bench_place.py`: the ten-job test above, for a baseplate or your own place.
 - `docs/charts.py`: rebuilds the charts in `docs/images/`.
 
 ## License

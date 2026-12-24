@@ -251,7 +251,7 @@ TOOLS = [
 RARE = [
     tool("model", (
         "New models, by step. look: splits a pile of parts into objects G1.. (touching parts), lists parts, picture with a test colour per part. "
-        "name: groups={G1:{name,parts:{\"Cube.01\":\"Blanket f0665e [Material]\"}}}. fit: scales to the old one's size (like=old, or a folder of olds by name; mode fit=same floor space, height, size, stretch). "
+        "name: groups={G1:{name,parts:{\"Cube.01\":\"Blanket f0665e [Material]\"}}}. fit: scales to the old one's size (like=old, or a folder of olds by name; mode fit=same floor space, height, size, stretch, none). "
         "place: into=[block, tool] swaps the visible parts for the new ones, same spot and direction, held one welded; turn=degrees, dry_run."
     ), {"action": {"type": "string", "enum": ["look", "name", "fit", "place"]}, "target": S, "groups": {"type": "object"}, "like": S, "into": SA, "mode": S, "modes": {"type": "object"}, "turn": N, "dry_run": B, "force": B, "gap": N}, ["action", "target"]),
     tool("save", "Save the open place, like Ctrl+S. Never publishes. Only when the user asked to save; each save is a new place version. notes=title for it.", {"notes": S}),

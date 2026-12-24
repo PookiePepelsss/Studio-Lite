@@ -15,6 +15,7 @@ import features
 import jobs
 import models
 import play
+import quality
 import reader
 import server
 import sl
@@ -148,6 +149,16 @@ class Reading(unittest.TestCase):
             self.assertNotIn("Skip", text)
             self.assertIn("nothing about unicorn", self.read("?unicorn"))
 
+    def test_topic_keeps_words_used_in_a_few_scripts(self):
+        for n in range(30):
+            self.write(f"SSS.Other{n}", "return 1")
+        for n in range(4):
+            self.write(f"SSS.Use{n}", "local function f()\n\treturn stamina\nend")
+        self.write("SSS.Dodge", "local function dodge()\n\treturn 1\nend")
+        self.write("SSS.Settings", "return { STAMINA_DRAIN = 12 }")
+        with mock.patch.object(reader, "config", dict):
+            self.assertIn("STAMINA_DRAIN = 12", self.read("?stamina dodge"))
+
     def test_topic_names_what_did_not_fit(self):
         with mock.patch.object(reader, "config", dict):
             self.assertIn("also (", core.text_of(reader.tool_read({"items": ["?return"], "lines": 3})))
@@ -271,6 +282,36 @@ class Playing(unittest.TestCase):
         self.studio.mode = "Play"
         self.assertTrue(server.tool_save({})["isError"])
         self.assertEqual(sum(name == "save_place" for name, _ in self.studio.log), 1)
+
+
+class Swap(unittest.TestCase):
+    def test_places_are_listed_once_per_area(self):
+        lines = ["Workspace.Map.Sign1.Decal\tTexture", "Workspace.Map.Sign2.Decal\tTexture", "Workspace.Map.Sign2.Decal\tTexture", "RS.Door\tMeshId 1.00,2.00,3.00"]
+        self.assertEqual(jobs.grouped(lines), ["Workspace.Map.*.Decal Texture: Sign1, Sign2 x2", "RS.Door MeshId 1.00,2.00,3.00"])
+
+    def test_swap_does_not_repeat_what_uses_listed_and_can_be_undone(self):
+        edits, kept = [{"id": "1"}], []
+        with mock.patch.object(jobs.studio, "pick", lambda *_: "x"), mock.patch.object(jobs.history, "record", lambda e, _: kept.append(e)):
+            with mock.patch.object(jobs, "run_luau", lambda *_, **__: (True, "1 objects, 1 scripts\nWorkspace.A.B\tTexture\nSSS.S:3 x = 5", [])):
+                self.assertIn("SSS.S:3", core.text_of(jobs.tool_uses({"id": "55555"})))
+            with mock.patch.object(jobs, "run_luau", lambda *_, **__: (True, "1 objects, 1 scripts changed\nWorkspace.A.B\tTexture\nSSS.S x1", edits)):
+                self.assertEqual(core.text_of(jobs.tool_swap({"old": "55555", "new": "66666"})), "1 objects, 1 scripts changed, the same places `uses` listed")
+                self.assertIn("SSS.S x1", core.text_of(jobs.tool_swap({"old": "55555", "new": "66666"})))
+        self.assertEqual(kept, [edits, edits])
+
+
+class Checker(unittest.TestCase):
+    def test_many_scripts_are_checked_in_one_run(self):
+        runs = []
+
+        def run(command, **_):
+            runs.append(command)
+            return mock.Mock(stdout="".join(f"{path}:2:1-3: (W0) TypeError: bad {n}\n" for n, path in enumerate(command[-2:])), stderr="")
+
+        tree = json.dumps({"path": "A", "children": [{"path": "B"}]})
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(quality.subprocess, "run", run):
+            found = quality.analyze(("lsp", "types"), tree, {"A": "x/A.luau", "B": "x/B.luau"}, {"A": "a", "B": "b"}, folder)
+        self.assertEqual((len(runs), len(found["A"]), len(found["B"])), (1, 1, 1))
 
 
 class Log(unittest.TestCase):

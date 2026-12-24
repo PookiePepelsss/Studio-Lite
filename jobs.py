@@ -7,6 +7,7 @@ import re
 import time
 
 import extras
+import history
 from core import config, long_string, run_luau, studio, text_of, text_result
 
 DIRECTIONS = {
@@ -46,6 +47,37 @@ end
 folder.Parent = workspace
 return j(out)"""
 CLEAR = 'local s = workspace:FindFirstChild("StudioLiteStage") if s then s:Destroy() end return 1'
+
+
+PRELOAD = """
+local stage, done, count = workspace:FindFirstChild("StudioLiteStage"), false, 0
+if not stage then return 0 end
+for _, d in stage:GetDescendants() do if d:IsA("MeshPart") or d:IsA("DataModelMesh") or d:IsA("Decal") or d:IsA("SurfaceAppearance") or d:IsA("SurfaceGui") then count += 1 end end
+if count > 0 then
+	task.spawn(function() pcall(function() game:GetService("ContentProvider"):PreloadAsync({ stage }) end) done = true end)
+	local start = os.clock()
+	while not done and os.clock() - start < 8 do task.wait(0.05) end
+end
+return count"""
+
+
+def settle(arguments, studio_id, camera, target):
+    """Waits until the staged things are really drawn: plain parts at once, meshes and textures when the picture stops changing."""
+    from PIL import ImageChops, ImageStat
+
+    if "settle" in arguments:
+        return time.sleep(float(arguments["settle"]))
+    ok, text, _ = run_luau(PRELOAD, studio_id=studio_id, exact=True)
+    if ok and text.strip() == "0":
+        return time.sleep(0.3)
+    last = None
+    for _ in range(8):
+        time.sleep(0.4)
+        now = square_shot(studio_id, camera, target, 64)
+        if last and ImageStat.Stat(ImageChops.difference(now, last).convert("L")).mean[0] < 0.6:
+            return None
+        last = now
+    return None
 
 
 def stage(items, same, studio_id):
@@ -111,8 +143,8 @@ def sheets(named, arguments, studio_id):
         part = named[start : start + 16]
         boxes = stage([path for path, _ in part], same, studio_id)
         try:
-            time.sleep(float(arguments.get("settle", 3)))
             reach = max(b[3] for b in boxes)
+            settle(arguments, studio_id, *aim(boxes[-1], angles[0], boxes[-1][3] if same else reach))
             cells = [(square_shot(studio_id, *aim(box, angle, box[3] if same else reach), width), label + (" " + angle if len(angles) > 1 else ""))
                      for box, (_, label) in zip(boxes, part) for angle in angles]
         finally:
@@ -134,7 +166,7 @@ def compare_pairs(arguments, studio_id):
     boxes = stage([path for pair in pairs for path in pair], arguments.get("same_size", True), studio_id)
     cells, notes = [], []
     try:
-        time.sleep(float(arguments.get("settle", 3)))
+        settle(arguments, studio_id, *aim(boxes[-1], angles[0], boxes[-1][3]))
         for n, (old, new) in enumerate(pairs):
             sides = boxes[n * 2], boxes[n * 2 + 1]
             radius, name = max(side[3] for side in sides), new.split(".")[-1]
@@ -175,6 +207,7 @@ for _, root in { workspace, RS, SSS, SS, SP, Lighting, game:GetService("StarterG
 			if d.Source:find(id, 1, true) then scripts[#scripts + 1] = d end
 		else
 			for _, name in { "MeshId", "TextureID", "TextureId", "Texture", "SoundId", "AnimationId", "Image", "ColorMap", "Graphic", "SkyboxBk" } do
+				if name == "ColorMap" and d:IsA("Decal") then continue end -- the same picture as Texture
 				local ok, value = pcall(function() return (d :: any)[name] end)
 				if ok and type(value) == "string" and value:match("%%d+") == id then found[#found + 1] = { d, name } end
 			end
@@ -191,6 +224,29 @@ def digits(value):
     return match.group(0)
 
 
+listed = {}  # id -> how many places the last `uses` showed
+
+
+def grouped(lines):
+    """"Workspace.Map.Sign1.Decal Texture" lines as one line per area and property, with an ending they all share said once."""
+    areas = {}
+    for line in lines:
+        name, _, rest = line.partition("\t")
+        steps = name.split(".")
+        areas.setdefault((".".join(steps[:2]), rest), []).append(steps[2:])
+    out = []
+    for (area, rest), names in areas.items():
+        last = names[0][-1:]
+        shared = len(names) > 1 and last and all(len(steps) > 1 and steps[-1:] == last for steps in names)
+        counts = {}
+        for steps in names:
+            short = ".".join(steps[:-1] if shared else steps)
+            counts[short] = counts.get(short, 0) + 1
+        inside = ", ".join(short + (f" x{n}" if n > 1 else "") for short, n in counts.items())
+        out.append(area + (f".*.{last[0]}" if shared else "") + " " + rest + (": " + inside if inside else ""))
+    return out
+
+
 def tool_uses(arguments):
     code = FIND % long_string(digits(arguments["id"])) + """
 local out = {}
@@ -198,13 +254,18 @@ local ok, info = pcall(game:GetService("MarketplaceService").GetProductInfoAsync
 out[1] = if ok then f("%s by %s (%s), %d objects, %d scripts", info.Name, info.Creator.Name, tostring(info.Creator.CreatorTargetId), #found, #scripts) else f("%d objects, %d scripts", #found, #scripts)
 for _, item in found do
 	local d = item[1]
-	out[#out + 1] = d:GetFullName() .. " " .. item[2] .. (if d:IsA("MeshPart") then f(" %.2f,%.2f,%.2f", d.Size.X, d.Size.Y, d.Size.Z) else "")
+	out[#out + 1] = d:GetFullName() .. "\\t" .. item[2] .. (if d:IsA("MeshPart") then f(" %.2f,%.2f,%.2f", d.Size.X, d.Size.Y, d.Size.Z) else "")
 end
 for _, s in scripts do
-	for n, line in s.Source:split("\\n") do if line:find(id, 1, true) then out[#out + 1] = f("%s:%d %s", s:GetFullName(), n, line:sub(1, 140)) end end
+	for n, line in s.Source:split("\\n") do if line:find(id, 1, true) then out[#out + 1] = f("%s:%d %s", s:GetFullName(), n, (line:gsub("%s+", " ")):sub(1, 140)) end end
 end
-return out"""
+return table.concat(out, "\\n")"""
     ok, text, _ = run_luau(code, studio_id=studio.pick(arguments.get("studio_id")), exact=True)
+    if ok:
+        lines = text.strip("\n").split("\n")
+        objects = [line for line in lines[1:] if "\t" in line]
+        listed[digits(arguments["id"])] = len(objects)
+        text = "\n".join(lines[:1] + grouped(objects) + [line for line in lines[1:] if "\t" not in line])
     return text_result(text, not ok, int(arguments.get("max_chars", 6000)))
 
 
@@ -237,14 +298,15 @@ rec("swap " .. id, function()
 		else
 			(d :: any)[name] = "rbxassetid://" .. new
 		end
-		out[#out + 1] = d:GetFullName() .. " " .. name
+		out[#out + 1] = d:GetFullName() .. "\t" .. name
 	end
 end)
 for _, s in scripts do
 	local _, n = s.Source:gsub(id, "")
-	out[#out + 1] = edit(s, { { id, new, n } })
+	edit(s, { { id, new, n } })
+	out[#out + 1] = f("%%s x%%d", s:GetFullName(), n)
 end
-return f("%%d objects, %%d scripts", #found, #scripts), out"""
+return f("%%d objects, %%d scripts changed", #found, #scripts) .. "\\n" .. table.concat(out, "\\n")"""
 
 
 def tool_swap(arguments):
@@ -252,7 +314,17 @@ def tool_swap(arguments):
     if keep not in ("size", "height", "new"):
         return text_result("keep is size, height or new", True)
     code = FIND % long_string(digits(arguments["old"])) + SWAP % (long_string(digits(arguments["new"])), long_string(keep), "true" if arguments.get("dry_run") else "false")
-    ok, text, _ = run_luau(code, studio_id=studio.pick(arguments.get("studio_id")), exact=True)
+    studio_id = studio.pick(arguments.get("studio_id"))
+    ok, text, edits = run_luau(code, studio_id=studio_id, exact=True)
+    if edits:
+        history.record(edits, studio_id)
+    if ok and not arguments.get("dry_run"):
+        lines = text.strip("\n").split("\n")
+        objects = [line for line in lines[1:] if "\t" in line]
+        if objects and listed.pop(digits(arguments["old"]), None) == len(objects):
+            text = lines[0] + ", the same places `uses` listed"
+        else:
+            text = "\n".join(lines[:1] + grouped(objects) + [line for line in lines[1:] if "\t" not in line])
     return text_result(text, not ok, int(arguments.get("max_chars", 5000)))
 
 

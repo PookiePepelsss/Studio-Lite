@@ -140,7 +140,8 @@ def topic_parts(words, sources, budget=TOPIC_LINES):
         places.extend((path, home, group, len(lines)) for home, group in groups.items())
 
     weight = {word: math.log(1 + len(sources) / max(1, count)) for word, count in spread.items()}
-    rare = [word for word in words if spread[word] and weight[word] >= 0.6 * max(weight[w] for w in words if spread[w])]
+    few = max(5, len(sources) // 50)
+    rare = [word for word in words if spread[word] and (spread[word] <= few or weight[word] >= 0.6 * max(weight[w] for w in words if spread[w]))]
 
     def score(place):
         path, (name, first, last), group, _ = place

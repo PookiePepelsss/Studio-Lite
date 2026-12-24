@@ -124,16 +124,17 @@ def game_tree(root, index, studio_id):
     return trees[place][1], files
 
 
-def analyze(tools, tree, files, path, source, folder):
-    """Type errors and warnings of one script as (line, message), with `source` standing in for its text."""
-    target = os.path.join(folder, os.path.basename(files[path]))
-    with open(target, "w", encoding="utf-8", newline="") as handle:
-        handle.write(source)
+def analyze(tools, tree, files, sources, folder):
+    """Type errors and warnings per script as {path: [(line, message)]}; `sources` maps paths to the text that stands in for theirs."""
+    targets = {path: os.path.join(folder, os.path.basename(files[path])).replace("\\", "/") for path in sources}
+    for path, source in sources.items():
+        with open(targets[path], "w", encoding="utf-8", newline="") as handle:
+            handle.write(source)
 
     def place(node):
         own = node.pop("path", None)
         if own in files:
-            node["filePaths"] = [target.replace("\\", "/") if own == path else files[own]]
+            node["filePaths"] = [targets.get(own) or files[own]]
         for child in node.get("children") or []:
             place(child)
 
@@ -143,18 +144,30 @@ def analyze(tools, tree, files, path, source, folder):
     with open(sourcemap, "w", encoding="utf-8") as handle:
         json.dump(top, handle)
     program, types = tools
-    command = [program, "analyze", "--platform=roblox", "--formatter=plain", "--sourcemap=" + sourcemap, "--definitions=@roblox=" + types, target]
-    done = subprocess.run(command, cwd=folder, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=40, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    found, mine = [], False
+    command = [program, "analyze", "--platform=roblox", "--formatter=plain", "--sourcemap=" + sourcemap, "--definitions=@roblox=" + types, *targets.values()]
+    done = subprocess.run(command, cwd=folder, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=40 + 5 * len(targets), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    owner, found, mine = {os.path.basename(target): path for path, target in targets.items()}, {path: [] for path in sources}, None
     for raw in (done.stdout + "\n" + done.stderr).splitlines():
         match = FINDING.match(raw)
         if match:
-            mine = match.group(1) == os.path.basename(target)
-            if mine:
-                found.append((int(match.group(2)), re.sub(r"^\(W\d\) |TypeError: ", "", match.group(3))))
+            mine = found.get(owner.get(match.group(1)))
+            if mine is not None:
+                mine.append((int(match.group(2)), re.sub(r"^\(W\d\) |TypeError: ", "", match.group(3))))
         elif mine and raw.strip() and not raw.startswith("["):
-            found[-1] = (found[-1][0], found[-1][1] + " " + raw.strip())
-    return [(line, message) for line, message in found if not UNSURE.search(message)]
+            mine[-1] = (mine[-1][0], mine[-1][1] + " " + raw.strip())
+    return {path: [(line, message) for line, message in rows if not UNSURE.search(message)] for path, rows in found.items()}
+
+
+def typed(changes, types):
+    """Type problems of all edited scripts before and after, in two runs of the checker however many scripts there are."""
+    known = {path: pair for path, pair in changes.items() if types and path in types[2]}
+    if not known:
+        return {}
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as first, tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as second:
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            before = pool.submit(analyze, *types, {path: pair[0] for path, pair in known.items()}, first)
+            after = pool.submit(analyze, *types, {path: pair[1] for path, pair in known.items()}, second)
+            return {path: (before.result()[path], after.result()[path]) for path in known}
 
 
 def masked(message):
@@ -190,18 +203,15 @@ def added(old, new, old_source, new_source):
     return sorted(set(out))
 
 
-def compare(path, old, new, types=None):
-    """New problems of one edited script. `types` is (tools, tree, files) or None."""
+def compare(path, old, new, types=None, problems=None):
+    """New problems of one edited script. `types` is (tools, tree, files) or None; `problems` is what typed() found for it."""
     settings = config()
     found = [(line, "unknown name " + name) for line, name in names.undeclared(new)]
     found += added(lint(old, settings), lint(new, settings), old, new)
-    if types and path in types[2]:
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as first, tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as second:
-            with concurrent.futures.ThreadPoolExecutor(2) as pool:
-                before = pool.submit(analyze, *types, path, old, first)
-                after = pool.submit(analyze, *types, path, new, second)
-                seen = {line for line, _ in found}
-                found += [item for item in added(before.result(), after.result(), old, new) if not (item[1].startswith("DeprecatedApi") and item[0] in seen)]
+    problems = problems or typed({path: (old, new)}, types).get(path)
+    if problems:
+        seen = {line for line, _ in found}
+        found += [item for item in added(*problems, old, new) if not (item[1].startswith("DeprecatedApi") and item[0] in seen)]
     return sorted(set(found))
 
 
@@ -214,9 +224,10 @@ def report(changes, studio_id=None):
     if tools:
         root, index, *_ = sync(studio_id)
         types = (tools, *game_tree(root, index, studio_id))
-    for path, old in changes.items():
-        new = fetch_string(f"src({json.dumps(path)})", studio_id) or ""
-        rows = compare(path, old, new, types)
+    pairs = {path: (old, fetch_string(f"src({json.dumps(path)})", studio_id) or "") for path, old in changes.items()}
+    problems = typed(pairs, types)
+    for path, (old, new) in pairs.items():
+        rows = compare(path, old, new, None, problems.get(path))
         out += [f"{path}:{line}  {message[:170]}" for line, message in rows[:SHOWN]]
         if len(rows) > SHOWN:
             out.append(f"{path}: {len(rows) - SHOWN} more")
