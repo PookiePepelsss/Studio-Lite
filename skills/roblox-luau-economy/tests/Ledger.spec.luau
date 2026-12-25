@@ -144,5 +144,15 @@ describe("Ledger history bounds", function()
 	end)
 end)
 
+describe("Ledger limits", function()
+	it("still lets players spend when they hold more than a lowered limit", function()
+		local wallet = walletWith(5)
+		wallet.balances.Coins = limits.maxBalance + 500
+		wallet.stacks.Arrow = limits.maxStack + 50
+		expect((Ledger.apply(wallet, "spend", { reason = "shop", balances = { Coins = -100 }, stacks = { Arrow = -1 } }, limits))).toBe(true)
+		expect((Ledger.apply(wallet, "gain", { reason = "x", balances = { Coins = 1 } }, limits))).toBe(false)
+	end)
+end)
+
 local result = TestKit.run()
 assert(result.failed == 0, `{result.failed} Ledger tests failed`)

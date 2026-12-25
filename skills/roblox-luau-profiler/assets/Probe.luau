@@ -2,7 +2,7 @@
 -- Investigation probes. Gate behind a flag and remove when the investigation ends.
 -- Probe.scope wraps a function with a MicroProfiler tag and accumulates its time.
 -- Probe.countRemotes counts server-received remote calls per remote name.
--- Probe.trackMemory samples Luau heap size (gcinfo, KB) to show growth over time.
+-- Probe.trackMemory watches the low points of Luau heap size (gcinfo, KB) to find leaks.
 
 local Players = game:GetService("Players")
 
@@ -22,9 +22,10 @@ local function finishScope(stat: Stat, started: number, ...: any): ...any
 end
 
 -- Returns a wrapped function: same behavior, plus a MicroProfiler label and timing.
+-- Only for functions that neither yield nor error: both leave the profiler label open.
 function Probe.scope<A..., R...>(label: string, fn: (A...) -> R...): (A...) -> R...
-	local stat: Stat = { calls = 0, seconds = 0 }
-	stats[label] = stat
+	local stat: Stat = stats[label] or { calls = 0, seconds = 0 }
+	stats[label] = stat -- two functions may share a label; their time adds up
 	return function(...: A...): R...
 		debug.profilebegin(label)
 		return finishScope(stat, os.clock(), fn(...))
@@ -75,21 +76,37 @@ function Probe.report(intervalSeconds: number): () -> ()
 	end
 end
 
--- Samples Luau heap (KB) on an interval and warns when it keeps rising. Returns a stop function.
-function Probe.trackMemory(intervalSeconds: number, samplesToJudge: number): () -> ()
+-- Warns when the heap's low points keep rising. The heap normally climbs and drops with garbage
+-- collection, so single samples prove nothing; what remains after collection is what leaks.
+-- One window is `samplesPerWindow` samples and should span several collections (try 5 s and 12).
+-- Returns a stop function.
+function Probe.trackMemory(intervalSeconds: number, samplesPerWindow: number, readKilobytes: (() -> number)?): () -> ()
+	const windowsToWarn = 3
+	const noiseRatio = 1.005 -- under half a percent is noise
+	local read = readKilobytes or gcinfo
 	local running = true
 	task.spawn(function()
+		local previousLow = math.huge
+		local firstLow = 0
 		local rising = 0
-		local previous = gcinfo()
 		while running do
-			task.wait(intervalSeconds)
-			local current = gcinfo()
-			rising = if current > previous then rising + 1 else 0
-			if rising >= samplesToJudge then
-				warn(string.format("[Probe] Luau heap rose %d samples in a row: %.0f KB", rising, current))
-				rising = 0
+			local low = math.huge
+			for _ = 1, samplesPerWindow do
+				task.wait(intervalSeconds)
+				low = math.min(low, read())
 			end
-			previous = current
+			if low > previousLow * noiseRatio then
+				rising += 1
+			else
+				rising = 0
+				firstLow = low
+			end
+			previousLow = low
+			if running and rising >= windowsToWarn then
+				warn(string.format("[Probe] heap low point rose %d windows in a row: %.0f KB to %.0f KB", rising, firstLow, low))
+				rising = 0
+				firstLow = low
+			end
 		end
 	end)
 	return function()

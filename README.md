@@ -44,7 +44,7 @@ You need Windows, Roblox Studio and Python 3.10 or newer.
 - **Play tests:** play, click, take pictures and read errors in one call, on a throwaway save
 - **Item tests:** place, sit, hold and break items in one call, with pictures
 - **Models:** preview next to the old one, upload, swap, import and optimize
-- **Skills:** the [Roblox Luau skills](https://github.com/PookiePepelsss/Roblox-Skills) are built in
+- **Skills:** a [Studio Lite skill](skills/studio-lite/SKILL.md) that maps each job to one short call, plus the [Roblox Luau skills](https://github.com/PookiePepelsss/Roblox-Skills)
 
 ## Good to know
 

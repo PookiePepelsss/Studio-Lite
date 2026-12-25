@@ -1,6 +1,61 @@
 # Matchmaking, presence, and locks on MemoryStore
 
+## Ready module
+
+`MatchQueue.luau` (queue, lock, assignments) with `Matchmaker.luau` (who plays whom) implements the shape below without MessagingService: every server polls for its own parties, so nothing depends on a hint arriving.
+
+```lua
+--!strict
+-- ServerScriptService/Server/Ranked.server.luau (lobby place)
+local Players = game:GetService("Players")
+
+local MatchQueue = require(script.Parent.MatchQueue)
+local Teleporter = require(script.Parent.Teleporter)
+
+Teleporter.start(function(player: Player, reason: string)
+	warn(`{player.Name} could not be teleported: {reason}`) -- put them back in the lobby UI
+end)
+
+local parties: { [string]: { Player } } = {}
+local ranked = MatchQueue.new({
+	name = "Ranked2v2",
+	rules = { teams = 2, teamSize = 2, startGap = 100, gapPerSecond = 10, maxGap = 600 },
+	passSeconds = 3,
+	onMatched = function(partyId: string, assignment: MatchQueue.Assignment)
+		const matchPlaceId = 1234567 -- your match place
+		local party = parties[partyId]
+		parties[partyId] = nil
+		if party then
+			Teleporter.teleport(matchPlaceId, party, assignment.reservedServerId)
+		end
+	end,
+})
+
+local function queueSolo(player: Player, rating: number)
+	local partyId = tostring(player.UserId)
+	parties[partyId] = { player }
+	if not ranked.join(partyId, { player.UserId }, rating) then
+		parties[partyId] = nil
+	end
+end
+
+Players.PlayerRemoving:Connect(function(player: Player)
+	local partyId = tostring(player.UserId)
+	parties[partyId] = nil
+	ranked.leave(partyId)
+end)
+game:BindToClose(ranked.stop)
+
+return queueSolo
+```
+
+- `rating` and the member list come from server data, never from the client.
+- The match place decides teams itself: store them in a hash map under the reserved server id, or recompute them. A match can start short when someone leaves at the last second; have the match place wait about 30 s and then cancel or fill with bots.
+- One sorted map handles a few thousand waiting players. Beyond that, split by region or rating band into several queue names.
+
 ## Shape
+
+For a custom queue, keep these properties:
 
 1. **Queue:** each server writes its queued players into a sorted map shard (`Queue_0..Queue_3`, by user id modulo 4). Key = user id, value = `{ serverId, rating, partyId, joinedAt }`, short expiration (60-120 s). The owning server refreshes entries every 30 s while the player waits; a crashed server's entries expire.
 2. **One matchmaker at a time:** every server tries `MemoryLock.acquire("Matchmaker", "lock", 30)` every few seconds; the holder runs matching and calls `renew` before each pass, stopping if renew fails.

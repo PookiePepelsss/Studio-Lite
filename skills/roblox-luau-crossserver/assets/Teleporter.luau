@@ -32,6 +32,40 @@ local function send(request: Request): boolean
 	return ok
 end
 
+-- The call itself failed, so nobody left: retry everyone together, or a party ends up spread
+-- over different servers.
+local function retryGroup(request: Request)
+	const maxAttempts = 4
+	if request.attempts >= maxAttempts then
+		local handler = onGiveUp
+		for _, player in request.players do
+			if pending[player] == request then
+				pending[player] = nil
+				if handler then
+					handler(player, "teleport call failed")
+				end
+			end
+		end
+		return
+	end
+	task.delay(math.min(2 ^ request.attempts, 15) + math.random(), function()
+		local present: { Player } = {}
+		for _, player in request.players do
+			if player.Parent ~= nil and pending[player] == request then
+				present[#present + 1] = player
+			end
+		end
+		if #present == 0 then
+			return
+		end
+		request.players = present
+		if not send(request) then
+			retryGroup(request)
+		end
+	end)
+end
+
+-- One player's teleport failed after the call was accepted (TeleportInitFailed).
 local function retryLater(request: Request, player: Player, reason: string)
 	const maxAttempts = 4
 	if request.attempts >= maxAttempts then
@@ -43,8 +77,8 @@ local function retryLater(request: Request, player: Player, reason: string)
 		return
 	end
 	task.delay(math.min(2 ^ request.attempts, 15) + math.random(), function()
-		if player.Parent == nil then
-			return -- left or arrived elsewhere
+		if player.Parent == nil or pending[player] ~= request then
+			return -- left, arrived elsewhere, or started a newer teleport
 		end
 		local single: Request = { placeId = request.placeId, players = { player }, options = request.options, attempts = request.attempts }
 		pending[player] = single
@@ -62,8 +96,8 @@ function Teleporter.start(giveUp: FailureHandler)
 	onGiveUp = giveUp
 	TeleportService.TeleportInitFailed:Connect(function(player: Player, result: Enum.TeleportResult, message: string)
 		local request = pending[player]
-		if not request then
-			return
+		if not request or result == Enum.TeleportResult.IsTeleporting then
+			return -- IsTeleporting: an earlier teleport is still running and may well succeed
 		end
 		if retryable[result] then
 			retryLater(request, player, message)
@@ -84,8 +118,12 @@ function Teleporter.newReservedServerId(): string
 	return HttpService:GenerateGUID(false)
 end
 
--- Teleports a group (a party or a match) in one call so they land together.
+-- Teleports a group (a party or a match) in one call so they land together; at most 50 players.
+-- False means the first call failed and is being retried: wait for `giveUp` before refunding.
 function Teleporter.teleport(placeId: number, players: { Player }, reservedServerId: string?): boolean
+	if #players == 0 then
+		return false
+	end
 	local options: TeleportOptions? = nil
 	if reservedServerId then
 		local reserved = Instance.new("TeleportOptions")
@@ -99,9 +137,7 @@ function Teleporter.teleport(placeId: number, players: { Player }, reservedServe
 	if send(request) then
 		return true
 	end
-	for _, player in players do
-		retryLater(request, player, "teleport call failed")
-	end
+	retryGroup(request)
 	return false
 end
 

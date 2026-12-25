@@ -3,6 +3,10 @@ local Players = game:GetService("Players")
 local function greet(player: Player): string
 	return "hi " .. player.Name
 end
-Players.PlayerAdded:Connect(function(player: Player)
+local function onPlayerAdded(player: Player)
 	print(greet(player))
-end)
+end
+Players.PlayerAdded:Connect(onPlayerAdded)
+for _, player in Players:GetPlayers() do
+	onPlayerAdded(player)
+end

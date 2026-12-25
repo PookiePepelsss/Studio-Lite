@@ -52,4 +52,4 @@ Read `PartyId` on the server only (`""` outside a party). Members in other serve
 
 ## Failures
 
-`Teleporter` retries transient failures with backoff and calls your give-up handler for the rest: return the player to a safe state (lobby UI, refund an entry fee through the ledger with an idempotent id) and tell them. Never charge for a match until the player has arrived; charge on the destination server.
+`Teleporter` retries transient failures with backoff (the whole group together when the call itself fails, one player when only theirs did) and calls your give-up handler for the rest: return the player to a safe state (lobby UI, refund an entry fee through the ledger with an idempotent id) and tell them. Never charge for a match until the player has arrived; charge on the destination server.

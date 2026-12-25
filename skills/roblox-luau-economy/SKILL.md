@@ -12,7 +12,7 @@ Most dupes are design bugs: two sources of truth, a balance change split across 
 1. **One source of truth.** Each player's balances and items live in one server-side record loaded with a session lock. Tools, GUIs, leaderstats, and Backpack contents are views built from it, never read back as truth.
 2. **Every change is one ledger transaction.** All balance and item changes go through `Ledger.apply(record, transactionId, change)`: validated in full first, then applied in one synchronous block with no yield, recorded by id so a retry is a no-op.
 3. **Items that matter have unique ids** (GUIDs). Ownership moves; items are never copied. Stackables (potions) are counts; uniques (a named sword) are records.
-4. **Cross-player moves use escrow and a safe save order.** Trades lock items, apply both sides atomically in memory, then save the giving side's removal before the receiving side's gain. A crash between saves loses an item (recoverable from the journal) instead of duplicating it.
+4. **Cross-player moves use escrow and a safe save order.** Trades lock items, apply both sides atomically in memory, then save both records at once. One-way gifts save the giver's removal before the receiver's gain, so a crash in between loses an item (recoverable from the journal) instead of duplicating it.
 5. **Every grant leaves a trace.** The ledger keeps a bounded recent-transactions list per player; a global audit log (OrderedDataStore or an external sink) records high-value moves so a dupe can be traced and reversed.
 
 ## Workflow
@@ -30,7 +30,9 @@ Most dupes are design bugs: two sources of truth, a balance change split across 
 - Any yield between reading a balance and changing it?
 - Any value derived from instances, Attributes, leaderstats, or client input?
 - Unique items have GUIDs; no path creates a second record with the same id.
-- Trades lock items in escrow, re-validate at commit, and save giver first.
+- Trades lock items in escrow and re-validate at commit; gifts save the giver first.
+- Selling, dropping, equipping, and crafting refuse items where `Trade.isLocked(id)`.
+- `PlayerRemoving` cancels `Trade.forPlayer(player)`; trade remotes look the trade up from the sender and never take a trade id.
 - Receipts and codes are idempotent by id; daily rewards write the claim before granting.
 - Server-side tables for every price, reward, and recipe.
 

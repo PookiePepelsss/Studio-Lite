@@ -90,7 +90,7 @@ function Net.serve(definitions: { Definition }, violationHandler: ViolationHandl
 	end)
 end
 
--- Server only. The handler runs only for a connected player, a valid payload, and within the rate limit.
+-- Server only. The handler runs only for a connected player, within the rate limit, with a valid payload.
 -- Handler errors are logged server-side and never reach the client.
 function Net.on(name: string, handler: (player: Player, ...any) -> ())
 	local entry = entries[name]
@@ -101,12 +101,14 @@ function Net.on(name: string, handler: (player: Player, ...any) -> ())
 		if player.Parent ~= Players then
 			return
 		end
-		if not definition.validate(...) then
-			report(player, name, "invalid payload")
-			return
-		end
+		-- Rate limit first: it is the cheapest check, and junk calls must cost tokens too, or a
+		-- client can spend server time on validating endless bad payloads.
 		if not allow(entry, player) then
 			report(player, name, "rate limit")
+			return
+		end
+		if not definition.validate(...) then
+			report(player, name, "invalid payload")
 			return
 		end
 		local ok, err = pcall(handler, player, ...)

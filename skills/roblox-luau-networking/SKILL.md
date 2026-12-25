@@ -11,7 +11,7 @@ Most exploits and much of the lag in a Roblox game start at the remotes. This sk
 
 1. **Clients send intent; the server decides results.** A remote never carries damage, prices, rewards, positions to trust, user ids, or keys.
 2. **One registry.** Every remote is declared in one server-side definition list with its argument schema and rate limit (`assets/Net.luau`, `assets/Schema.luau`). No ad hoc `Instance.new("RemoteEvent")` anywhere else.
-3. **Validate, then rate limit, then handle.** The registry runs the six-step order from `roblox-luau-programming` (sender, arity and types, ranges, instances, rate, game rules); handlers receive already-typed values and only apply game rules.
+3. **Rate limit, then validate, then handle.** The registry checks the sender, charges the rate limit (so junk payloads cost tokens too), then arity, types, ranges, and instances; handlers receive already-typed values and only apply game rules.
 4. **Reject quietly.** Bad payloads return early, count a violation, and never error or reply with details.
 5. **Spend bandwidth deliberately.** Send on change, batch per tick, send deltas, pack hot data into `buffer`, and use `UnreliableRemoteEvent` only for loss-tolerant, continuously resent data.
 
@@ -37,8 +37,8 @@ Roblox now offers a server-authoritative mode (`Workspace.AuthorityMode = Server
 1. List every client-to-server action and every server-to-client update. For each: who sends, how often, reliable or not, and the minimal payload.
 2. Declare them in the registry with a schema and a rate limit sized to legitimate use (a sword swing: burst 3, 2/s; a cursor: unreliable, burst 30, 30/s).
 3. Write handlers as plain functions that take validated values; keep game logic in modules, not in handlers.
-4. Replicate server state through `assets/Replicator.luau`: mark dirty, flush once per tick, deltas only.
-5. For high-frequency data, pack into buffers (`references/serialization.md`).
+4. Replicate server state through `assets/Replicator.luau`: mark dirty, flush once per tick, deltas after a snapshot, so late joiners get the full state.
+5. For high-frequency data, pack into buffers with `assets/Packer.luau` (`references/serialization.md`).
 6. For responsiveness, predict on the client and reconcile with the server's answer (`references/prediction.md`).
 7. State the bandwidth estimate (payload bytes x rate x players) and how to measure it.
 
@@ -61,4 +61,4 @@ Roblox now offers a server-authoritative mode (`Workspace.AuthorityMode = Server
 | Prediction, reconciliation, lag compensation limits | `references/prediction.md` |
 | Choosing a library vs this registry | `references/libraries.md` |
 
-Assets to copy: `assets/Schema.luau`, `assets/Net.luau`, `assets/Replicator.luau`.
+Assets to copy: `assets/Schema.luau`, `assets/Net.luau`, `assets/Replicator.luau`, `assets/Packer.luau`.

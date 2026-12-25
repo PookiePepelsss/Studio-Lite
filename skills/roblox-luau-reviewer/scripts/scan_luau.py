@@ -9,9 +9,9 @@ import re
 import sys
 from pathlib import Path
 
-YIELD = re.compile(r"task\.wait\s*\(|:Wait\s*\(\s*\)|WaitForChild\s*\(|Async\s*\(|:InvokeServer\s*\(|PromptPurchase|task\.delay\s*\(")
+YIELD = re.compile(r"(?<![\w.:])wait\s*\(|task\.wait\s*\(|:Wait\s*\(\s*\)|WaitForChild\s*\(|Async\s*\(|:InvokeServer\s*\(|PromptPurchase")
 MUTATE = re.compile(r"[-+]=|table\.(?:remove|insert)\s*\(|:Destroy\s*\(|\]\s*=[^=]")
-HANDLER = re.compile(r"OnServerEvent\s*:\s*Connect\s*\(\s*function|\.Triggered\s*:\s*Connect\s*\(\s*function|\.Touched\s*:\s*Connect\s*\(\s*function|ProcessReceipt\s*=\s*function|function\s+\w*(?:[Tt]rade|[Ss]wap|[Gg]ift|[Tt]ransfer|[Ss]ell|[Bb]uy|[Pp]urchase|[Cc]raft|[Rr]edeem|[Cc]laim|[Cc]ollect|[Pp]ickup)\w*\s*\(")
+HANDLER = re.compile(r"OnServerInvoke\s*=\s*function|OnServerEvent\s*:\s*Connect\s*\(\s*function|\.Triggered\s*:\s*Connect\s*\(\s*function|\.Touched\s*:\s*Connect\s*\(\s*function|ProcessReceipt\s*=\s*function|function\s+\w*(?:[Tt]rade|[Ss]wap|[Gg]ift|[Tt]ransfer|[Ss]ell|[Bb]uy|[Pp]urchase|[Cc]raft|[Rr]edeem|[Cc]laim|[Cc]ollect|[Pp]ickup)\w*\s*\(")
 HOT = re.compile(r"(?:Heartbeat|RenderStepped|PreRender|PreSimulation|PostSimulation|Stepped)\s*:\s*Connect\s*\(|BindToRenderStep\s*\(")
 ALLOC = [
     (re.compile(r"\bfunction\s*\("), "closure"),
@@ -21,7 +21,7 @@ ALLOC = [
     (re.compile(r"Instance\.new\s*\("), "Instance.new"),
     (re.compile(r":FindFirstChild\w*\s*\(|:WaitForChild\s*\("), "instance lookup"),
 ]
-CLIENT_PARAM = re.compile(r"OnServerEvent\s*:\s*Connect\s*\(\s*function\s*\(\s*\w+\s*,[^)]*\b(damage|dmg|amount|price|cost|reward|coins?|money|userid|key|result|count|quantity)\b", re.I)
+CLIENT_PARAM = re.compile(r"(?:OnServerEvent\s*:\s*(?:Connect|Once)\s*\(|OnServerInvoke\s*=)\s*function\s*\(\s*\w+\s*,[^)]*\b(damage|dmg|amount|price|cost|reward|coins?|money|userid|key|result|count|quantity)\b", re.I)
 GRANT_NAMES = re.compile(r"\b(?:give|grant|award|addItem|addCoins|add)\w*\s*\(", re.I)
 DEPRECATED = [
     (re.compile(r"(?<![\w.:])wait\s*\("), "Medium", "deprecated wait(): use task.wait()"),
@@ -50,9 +50,28 @@ CLAIM = re.compile(r"(?i)\b\w*(?:claim|collect|taken|used|debounce|busy|picked)\
 SEV = {"Critical": 0, "High": 1, "Medium": 2, "Low": 3}
 
 
+REMOTE = r"(?:OnServerEvent\s*:\s*(?:Connect|Once)\s*\(|OnServerInvoke\s*=)"
+
+
+def inline_named_handlers(joined: str) -> str:
+    """Give `Event:Connect(onBuy)` the parameter list of onBuy, so named handlers are checked too."""
+    signatures = dict(re.findall(r"function\s+([\w.:]+)\s*\(([^)]*)\)", joined))
+
+    def expand(match):
+        params = signatures.get(match.group(2))
+        return match.group(0) if params is None else f"{match.group(1)} function({params.replace(chr(10), ' ')})"
+
+    return re.sub(rf"({REMOTE})\s*([\w.:]+)(?=\s*(?:\)|$))", expand, joined, flags=re.M)
+
+
+def named_handlers(joined: str) -> set:
+    """Functions connected to an event or remote by name: their bodies are entry points."""
+    return set(re.findall(rf"(?:{REMOTE}|\.(?:Touched|Triggered)\s*:\s*Connect\s*\(|ProcessReceipt\s*=)\s*([A-Za-z_]\w*)\s*(?:\)|$)", joined, re.M)) - {"function"}
+
+
 def handlers_take_payload(joined: str) -> bool:
-    """False when every OnServerEvent handler is an inline function with at most the player parameter."""
-    connects = re.findall(r"OnServerEvent\s*:\s*Connect\s*\(\s*(function\s*\(([^)]*)\))?", joined)
+    """False when every remote handler is a visible function with at most the player parameter."""
+    connects = re.findall(rf"{REMOTE}\s*(function\s*\(([^)]*)\))?", joined)
     if not connects:
         return False
     for whole, params in connects:
@@ -63,21 +82,37 @@ def handlers_take_payload(joined: str) -> bool:
     return False
 
 
-def strip(line: str) -> str:
-    return re.sub(r"--(?!!).*", "", line)
+TOKEN = re.compile(
+    r"--\[(=*)\[.*?(?:\]\1\]|\Z)"  # block comment
+    r"|--[^\n]*"  # line comment
+    r"|\[(=*)\[.*?(?:\]\2\]|\Z)"  # long string
+    r"|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`",
+    re.S,
+)
+
+
+def without_comments(source: str, keep_strings: bool = True) -> str:
+    """Blank out comments (and, if asked, text in quotes), keeping line numbers."""
+    def replace(match):
+        text = match.group(0)
+        if keep_strings and not text.startswith("--"):
+            return text
+        return re.sub(r"[^\n]", " ", text)
+
+    return TOKEN.sub(replace, source)
 
 
 def block_from(lines, start):
     """Return [(index, code)] of the function body opened on lines[start] (depth heuristic)."""
     depth, body = 0, []
     for j in range(start, len(lines)):
-        code = strip(lines[j])
+        code = re.sub(r"\"[^\"]*\"|'[^']*'", '""', lines[j])  # words like "end" inside text do not count
         opens = len(re.findall(r"\bfunction\b", code)) + len(re.findall(r"\b(?:then|do|repeat)\b", code))
         opens -= len(re.findall(r"\belseif\b", code))
         closes = len(re.findall(r"\bend\b", code)) + len(re.findall(r"\buntil\b", code))
         depth += opens - closes
         if j > start:
-            body.append((j, code))
+            body.append((j, lines[j]))
         if depth <= 0 and j > start:
             break
     return body
@@ -86,8 +121,10 @@ def block_from(lines, start):
 def scan(path: Path):
     src = path.read_text(encoding="utf-8", errors="replace")
     lines = src.splitlines()
-    code = [strip(l) for l in lines]
-    joined = "\n".join(code)
+    joined = without_comments(src)
+    code = joined.splitlines()
+    joined = inline_named_handlers(joined)
+    entry_points = named_handlers("\n".join(code))
     leads = []
 
     def add(line, rid, sev, msg):
@@ -102,21 +139,29 @@ def scan(path: Path):
     pathlow = str(path).lower().replace("\\", "/")
     shared = any(k in pathlow for k in ("replicatedstorage", "/client", "starterplayer", "startergui", "/shared"))
 
+    has_remote = re.search(REMOTE, joined) is not None
     if not any(l.strip() == "--!strict" for l in lines[:3]):
         add(1, "SEC-07", "Low", "no --!strict: weaker type guarantees")
-    if re.search(r"\bloadstring\b", joined):
-        add(first(r"\bloadstring\b"), "SEC-01", "Critical", "loadstring: arbitrary code execution")
+    unquoted = without_comments(src, keep_strings=False)
+    if re.search(r"\bloadstring\b", unquoted):
+        add(unquoted[: unquoted.index("loadstring")].count("\n") + 1, "SEC-01", "Critical", "loadstring: arbitrary code execution")
     if ":InvokeClient" in joined:
         add(first(r":InvokeClient"), "SEC-02", "High", "InvokeClient: a malicious client can hang the server thread")
-    if "OnServerEvent" in joined and handlers_take_payload(joined) and not re.search(r"\b(?:typeof|type)\s*\(|\bvalidate\w*\s*\(|\bSchema\.", joined):
-        add(first(r"OnServerEvent"), "SEC-03", "High", "remote handler with no typeof/type validation")
-    if "OnServerEvent" in joined and handlers_take_payload(joined) and not re.search(r"(?i)rate|limit|cooldown|debounce|tryConsume|lastFire|throttle|burst|perSecond", joined):
-        add(first(r"OnServerEvent"), "SEC-09", "Medium", "remote handler with no visible rate limit or cooldown")
+    if has_remote and handlers_take_payload(joined) and not re.search(r"\b(?:typeof|type)\s*\(|\bvalidate\w*\s*\(|\bSchema\.", joined):
+        add(first(REMOTE), "SEC-03", "High", "remote handler with no typeof/type validation")
+    if has_remote and handlers_take_payload(joined) and not re.search(r"(?i)rate|limit|cooldown|debounce|tryConsume|lastFire|throttle|burst|perSecond", joined):
+        add(first(REMOTE), "SEC-09", "Medium", "remote handler with no visible rate limit or cooldown")
+    if re.search(r"\brequire\s*\(\s*\d{5,}\s*\)", joined):
+        add(first(r"\brequire\s*\(\s*\d{5,}"), "SEC-10", "Critical", "require by asset id: runs code its owner can change at any time; the usual free-model backdoor")
+    for i, c in enumerate(code, 1):
+        if len(re.findall(r"\\\d{2,3}|\\x[0-9a-fA-F]{2}", c)) >= 20 or len(c) > 5000:
+            add(i, "SEC-11", "High", "obfuscated code: unreadable on purpose, treat as a backdoor until explained")
+            break
     m = CLIENT_PARAM.search(joined)
     if m:
         add(joined[: m.start()].count("\n") + 1, "SEC-04", "High", f"handler takes client-supplied '{m.group(1)}': server must compute it")
     for i, l in enumerate(lines, 1):
-        if re.search(r"(?i)(api[_-]?key|secret|token|webhook)\w*\s*=\s*[\"'][^\"']{8,}[\"']", l):
+        if "discord.com/api/webhooks/" in l or re.search(r"(?i)(api[_-]?key|secret|token|webhook)\w*\s*=\s*[\"'][^\"']{8,}[\"']", l):
             add(i, "SEC-05", "Critical", "secret-looking string literal: use the Secrets store")
     if shared and re.search(r"DataStoreService|GetSecret|RequestAsync", joined):
         add(first(r"DataStoreService|GetSecret|RequestAsync"), "SEC-06", "High", "server-only API in a client-readable location")
@@ -125,30 +170,50 @@ def scan(path: Path):
     if re.search(r"GetJoinData|TeleportData", joined):
         add(first(r"GetJoinData|TeleportData"), "DUP-09", "Medium", "join/teleport data: client-forgeable, never grant from it")
 
+    closing = set()
+    for i, c in enumerate(code):
+        if "BindToClose" in c:
+            closing |= {j for j, _ in block_from(code, i)}
+    if re.search(r"PlayerAdded\s*:\s*Connect", joined) and not any("GetPlayers" in c for i, c in enumerate(code) if i not in closing):
+        add(first(r"PlayerAdded\s*:\s*Connect"), "LIFE-01", "Low", "PlayerAdded with no loop over GetPlayers(): anyone who joined before this line ran is skipped")
+    if "BindToClose" in joined and re.search(r"PlayerRemoving\s*:\s*Connect", joined) and re.search(r"DataStore|[sS]ave", joined) and not re.search(r"(?i)in_?flight|pending|remaining|activeSaves|saving", joined):
+        add(first(r"BindToClose"), "DUP-13", "High", "BindToClose does not wait for saves PlayerRemoving already started: the last player's save can be lost")
+
     uses_ds = "DataStoreService" in joined or "GetDataStore" in joined
-    if "GetAsync" in joined and "SetAsync" in joined:
+    memory_only = "MemoryStoreService" in joined and not uses_ds  # expiring caches, not saves
+    ordered_only = "GetOrderedDataStore" in joined and "GetDataStore" not in joined  # a leaderboard copy
+    if memory_only:
+        pass
+    elif "GetAsync" in joined and "SetAsync" in joined:
         add(first(r"SetAsync"), "DUP-01", "Critical", "GetAsync then SetAsync: concurrent servers overwrite each other")
     elif re.search(r"\bSetAsync\s*\(", joined):
         add(first(r"SetAsync"), "DUP-02", "High", "SetAsync: use UpdateAsync for read-modify-write")
-    if uses_ds and "BindToClose" not in joined:
+    if uses_ds and not ordered_only and "BindToClose" not in joined:
         add(first(r"GetDataStore"), "DUP-03", "High", "DataStore code with no BindToClose save")
-    if uses_ds and not re.search(r"JobId|ProfileStore|ProfileService|\block\b", joined, re.I):
+    if uses_ds and not ordered_only and not re.search(r"JobId|ProfileStore|ProfileService|\block\b", joined, re.I):
         add(first(r"GetDataStore"), "DUP-04", "High", "DataStore code with no session-lock hint (JobId/lock/ProfileStore)")
+    if uses_ds and "UpdateAsync" in joined and re.search(r"[jJ]obId\s*[~=]=|[~=]=\s*(?:game\.)?[jJ]obId", joined) and "GenerateGUID" not in joined:
+        add(first(r"[jJ]obId\s*[~=]=|[~=]=\s*(?:game\.)?[jJ]obId"), "DUP-11", "High", "session lock compared by JobId only: a same-server rejoin passes it and can load pre-save data")
+    for i, c in enumerate(code, 1):
+        if re.search(r"function\s+[\w.:]*[aA]ccept\w*\s*\(", c) and re.search(r"(?i)trade", joined) and not re.search(r"(?i)revision|version|offerId|hash", joined):
+            add(i, "DUP-12", "High", "trade accept with no offer revision: the offer can be swapped just before the click arrives")
+            break
     if "ProcessReceipt" in joined and "PurchaseId" not in joined:
         add(first(r"ProcessReceipt"), "DUP-05", "Critical", "ProcessReceipt never records PurchaseId: purchases can be granted twice")
     if uses_ds and re.search(r"Backpack|:GetChildren\s*\(", joined) and re.search(r"Backpack", joined):
         add(first(r"Backpack"), "DUP-08", "High", "persistence code reads Backpack/Tools: instances are not a source of truth")
 
     for i, c in enumerate(code):
-        if HANDLER.search(c):
-            body = block_from(lines, i)
+        opened = re.search(r"function\s+(\w+)\s*\(", c)
+        if HANDLER.search(c) or (opened and opened.group(1) in entry_points):
+            body = block_from(code, i)
             y = next((j for j, bc in body if YIELD.search(bc)), None)
             if y is not None:
                 mut = next((j for j, bc in body if j > y and MUTATE.search(bc)), None)
                 if mut is not None:
                     add(i + 1, "DUP-06", "High", f"yield at line {y + 1} before a state change at line {mut + 1}: check-then-act race")
         if re.search(r"\.Touched\s*:\s*Connect|\.Triggered\s*:\s*Connect", c):
-            body = block_from(lines, i)
+            body = block_from(code, i)
             grant = next((j for j, bc in body if GRANT_NAMES.search(bc) or re.search(r"[-+]=", bc)), None)
             # Studio-verified: handlers already queued in the same frame still run after Destroy,
             # so only a claim flag set before the grant stops repeat grants.
@@ -156,14 +221,14 @@ def scan(path: Path):
             if grant is not None and (claim is None or claim > grant):
                 add(grant + 1, "DUP-10", "High", "touch/prompt handler grants before setting a claim flag: same-frame touches all grant (Destroy does not stop queued handlers)")
         if re.search(r"UpdateAsync\s*\(", c):
-            body = block_from(lines, i)
+            body = block_from(code, i)
             for j, bc in body:
                 if GRANT_NAMES.search(bc) or ":Fire" in bc:
                     add(j + 1, "DUP-07", "High", "side effect inside an UpdateAsync transform (it can run more than once)")
                     break
 
         if HOT.search(c):
-            body = block_from(lines, i)
+            body = block_from(code, i)
             seen = False
             for j, bc in body:
                 for pattern, label in ALLOC:

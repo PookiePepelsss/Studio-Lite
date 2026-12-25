@@ -119,7 +119,10 @@ def tool_test(arguments):
             report.append("[until] " + run_luau(code, datamodel="Server", studio_id=studio_id)[1].strip())
         for key, model in (("server", "Server"), ("client", "Client")):
             if arguments.get(key):
-                ok, text, _ = run_luau(arguments[key], datamodel=model, studio_id=studio_id)
+                if re.search(r"\bmod\s*\(|\bme\b", arguments[key]):  # these exist only inside the game itself
+                    ok, text = extras.run_live(arguments[key], model, studio_id, float(arguments.get("timeout", 30)))
+                else:
+                    ok, text, _ = run_luau(arguments[key], datamodel=model, studio_id=studio_id)
                 report.append(f"[{key}{'' if ok else ' ERROR'}] {text}")
         if arguments.get("press"):
             report.append("[press] " + text_of(extras.tool_press({"do": arguments["press"], "studio_id": studio_id})))

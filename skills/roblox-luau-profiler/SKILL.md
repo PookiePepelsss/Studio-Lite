@@ -10,7 +10,7 @@ Measure before changing anything. This skill turns "my game is laggy" into a nam
 ## Workflow
 
 1. **Classify the symptom** (`references/symptoms.md`): client FPS, server heartbeat, network (ping, data ping), memory growth, or load time. Each has a different first tool.
-2. **Reproduce** with the smallest scenario that shows it: player count, location, action, time played. Record the baseline number (FPS, heartbeat steps/sec, ping, LuaHeap MB, join seconds).
+2. **Reproduce** with the smallest scenario that shows it: player count, location, action, time played. Record the baseline number (FPS, heartbeat steps/sec, ping, LuaHeap MB, join seconds). For FPS and stutter use `assets/FrameStats.luau`: it reports the 1% low, p95 and p99 frame time, and hitch count, because an average of 58 fps can still stutter badly.
 3. **Measure the right side.** Client symptoms on the client; server symptoms on the server (Developer Console Server tabs, server MicroProfiler). Studio is not a live server: confirm important findings in a live test server.
 4. **Find the hot path** (`references/tools.md`): MicroProfiler frames over budget, Script Profiler top functions, LuauHeap snapshots for leaks, network stats for traffic. Add `assets/Probe.luau` tags around suspects.
 5. **Explain the cause** in one sentence with the evidence ("Heartbeat spends 6 ms in `EnemyAI.update`, 4 ms of it in `GetPartBoundsInRadius` per enemy").
@@ -44,4 +44,4 @@ Verify these against the current Creator Docs ("Identify performance issues") wh
 | Leak hunting step by step | `references/leaks.md` |
 | Report format and handoff | `references/report-template.md` |
 
-Asset: `assets/Probe.luau` (timing scopes, remote traffic counter, memory trend sampler).
+Assets: `assets/FrameStats.luau` (frame-time percentiles and hitches for before/after runs), `assets/Probe.luau` (timing scopes, remote traffic counter, memory trend sampler).

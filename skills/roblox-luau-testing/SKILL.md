@@ -12,7 +12,7 @@ Only test the user's own game and code, in Studio or their own places. Never fir
 ## Workflow
 
 1. **Understand the system.** Read the code under test. List its inputs (remotes, player events, DataStore reads, purchases), its state, and its invariants: statements that must always hold ("coins never negative", "an item has exactly one owner", "a purchase grants once"). Invariants drive every test below.
-2. **Pick the run environment** (`references/running-tests.md`): Studio via MCP tools when connected, Jest Lua in Studio or CI, Open Cloud Luau Execution, or Lune for pure Luau. If nothing can run here, write the tests and give exact run steps; never claim a test passed that was not run.
+2. **Pick the run environment** (`references/running-tests.md`): Studio via MCP tools when connected, `scripts/run_specs.py` in a shell, Jest Lua in Studio or CI, Open Cloud Luau Execution, or Lune for pure Luau. If nothing can run here, write the tests and give exact run steps; never claim a test passed that was not run.
 3. **Make it testable** without changing behavior: inject dependencies (DataStore, clock, Players, remotes) instead of calling services directly in logic. If the code must change to be testable, list the minimal change and hand it to `roblox-luau-programming` before testing. See `references/testable-code.md`.
 4. **Write tests in four layers**, most value first:
    - **Exploit tests** - fuzz every remote handler with hostile payloads; assert state is unchanged and nothing errors (`references/exploit-and-dupe-testing.md`, `assets/Fuzz.luau`).
@@ -47,7 +47,10 @@ When given reviewer findings, write one test per ID first and confirm it fails o
 | `TestKit.luau` | `describe`/`it`/`expect`, async-aware runner, summary output; works in Studio, MCP `execute_luau`, Open Cloud Luau Execution, and Lune |
 | `Fuzz.luau` | Hostile values: wrong types, NaN, inf, huge, negative, fractional, long strings, cyclic and deep tables, fake instances |
 | `Race.luau` | Run N copies of an action at once, with yields injected, and collect results |
-| `MockDataStore.luau` | In-memory store with `GetAsync`/`SetAsync`/`UpdateAsync`/`RemoveAsync`, scripted failures, latency, and per-key call logs |
+| `MockRoblox.luau` | A fake server: players, remotes, `task` on virtual time, DataStores, MemoryStore, messaging, teleports, shutdown. Runs unmodified server modules without Studio |
+| `MockDataStore.luau` | In-memory store that refuses what a real one cannot keep, with `GetAsync`/`SetAsync`/`UpdateAsync`/`RemoveAsync`, scripted failures, latency, and per-key call logs |
+
+**No Studio? Still run it.** `python3 scripts/run_specs.py SPECS --src MODULES` runs specs against the user's real server modules in the plain Luau CLI, with `MockRoblox` standing in for the engine. A five minute lock expiry or a server shutdown takes milliseconds. Use it whenever a shell exists, before reaching for "I could not run this" (`references/running-tests.md`).
 
 Prefer the project's existing framework when it has one. Jest Lua is the maintained choice for larger suites; TestEZ is archived, so do not start new suites on it (see `references/running-tests.md`).
 

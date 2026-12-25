@@ -29,7 +29,7 @@ local EnemyAI = require(script.Parent.EnemyAI)
 
 EnemyAI.update = Probe.scope("EnemyAI.update", EnemyAI.update)
 Probe.countRemotes(ReplicatedStorage)
-local stopMemory = Probe.trackMemory(30, 10)
+local stopMemory = Probe.trackMemory(5, 12) -- compares the lowest heap size of each minute
 local stopReport = Probe.report(10)
 -- when the investigation ends: stopMemory(); stopReport()
 ```

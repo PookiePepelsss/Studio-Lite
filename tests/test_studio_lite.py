@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -387,6 +388,14 @@ class Pieces(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     pieces.preview({"file": path, "target": "workspace.Old"}, "one")
         self.assertEqual(calls[-1], pieces.PREVIEW_END)
+
+
+class StudioLiteSkill(unittest.TestCase):
+    def test_every_tool_the_skill_names_exists(self):
+        text = core.text_of(server.tool_skill({"name": "studio-lite"}))
+        named = set(re.findall(r'"(?:name|tool)":"(\w+)"', text)) | set(re.findall(r"`(\w+) \{", text))
+        self.assertTrue({"item", "model", "steps", "test"} <= named)
+        self.assertEqual(named - set(server.HANDLERS), set())
 
 
 class ItemTest(unittest.TestCase):

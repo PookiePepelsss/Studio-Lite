@@ -41,9 +41,9 @@ Details: `references/performance.md`.
 
 - DataStores are server-only. Never expose DataStore access, keys, or save functions to the client; never accept a key, userId, or table from a client.
 - Key by stable UserId (`"Player_" .. userId`), never name.
-- Load once on `PlayerAdded`, hold data in a server-side table, never write on every change. Autosave on a staggered interval (about 60-300 s), on `PlayerRemoving`, and in `game:BindToClose` with a wait until all saves finish.
+- Load once on `PlayerAdded`, hold data in a server-side table, never write on every change. Autosave on a staggered interval (about 60-300 s), on `PlayerRemoving`, and in `game:BindToClose` with a wait until all saves finish, including those `PlayerRemoving` already started (the last player leaving is what closes a server).
 - `UpdateAsync` for any read-modify-write; never `GetAsync` then `SetAsync`.
-- Session locking: store a lock (`JobId` + timestamp) in the record, refuse or wait if another live server holds it, release on save, expire stale locks. Prefer ProfileStore when dependencies are allowed; otherwise implement the lock.
+- Session locking: store a lock (a token unique per **session**, not just `JobId`, plus a timestamp) in the record, refuse or wait if another session holds it, save only while the record still holds our token, release on save, expire stale locks. Copy `assets/SessionStore.luau` instead of writing this again. Prefer ProfileStore when dependencies are allowed; otherwise implement the lock.
 - Failed load: kick the player or use a safe non-saving state. Never hand out default data that could overwrite real data. Per-player `loaded` flag; refuse to save without it.
 - Version the schema (version field + migration functions); reconcile missing fields from a template without discarding unknown ones.
 - Validate on load and before save (types, ranges, sane currency); clamp or reject corrupt data.
@@ -55,7 +55,7 @@ Full rules, worked module, receipts, migrations: `references/datastore-and-savin
 
 ## Anti-exploit systems (always on)
 
-- Every RemoteEvent / RemoteFunction handler validates in this order: (1) sender is a valid player in the right state, (2) argument count and `typeof` checks, (3) numeric ranges, rejecting NaN and inf, (4) instance arguments are real, expected class, within reach, (5) per-player per-remote rate limit, (6) game rules (cooldown, cost, ownership, distance, line of sight).
+- Every RemoteEvent / RemoteFunction handler validates in this order: (1) sender is a valid player in the right state, (2) per-player per-remote rate limit, first because it is cheapest and junk calls must count, (3) argument count and `typeof` checks, (4) numeric ranges, rejecting NaN and inf, (5) instance arguments are real, expected class, within reach, (6) game rules (cooldown, cost, ownership, distance, line of sight).
 - Reject by returning early and quietly. A bad payload must never error the handler or leak details to the client.
 - Server-side sanity checks on movement and combat (speed, teleport distance, fire rate, hit distance). Set network ownership deliberately; take it from the player for important physics objects.
 - Never call `RemoteFunction:InvokeClient` (a malicious client can hang the server). Prefer events.
@@ -109,6 +109,10 @@ Specialized skills in the same family: `roblox-luau-networking` (remote layer an
 
 When fixing review or test findings: fix in ID order, keep each fix minimal, list `ID: what changed` in the reply, and ask for the tests to be re-run.
 
+## Ready modules
+
+Copy these instead of writing them again; they are type-checked and tested in CI, including full join, save, and shutdown runs on a fake server: `assets/SessionStore.luau` and `PlayerData.luau` (saving), `Cleaner.luau`, `Cooldowns.luau`, `StateMachine.luau`, `Hitbox.luau`. How they combine into combat, rounds, NPCs, and UI: `references/gameplay-systems.md`.
+
 ## Self-check (before replying)
 
 - `--!strict` present? Any deprecated API (checked against `deprecated-apis.md`)? Any constants block at the top?
@@ -128,6 +132,7 @@ When fixing review or test findings: fix in ID order, keep each fix minimal, lis
 | Hot paths, allocation, buffers, native, network cost | `references/performance.md` |
 | Pools, budgeted queues, reused query params, tag-driven systems, batched replication, prediction | `references/patterns.md` |
 | Folder layout, Rojo/Wally/StyLua/Selene, services, cleanup | `references/architecture.md` |
+| Combat, cooldowns, state machines, hitboxes, rounds, NPCs, UI code | `references/gameplay-systems.md` |
 | Networking overview, retry/backoff wrapper, HTTP, MemoryStore, marketplace calls | `references/networking-security.md` |
 | Saving, loading, locking, receipts, worked module | `references/datastore-and-saving.md` |
 | Remote validation, rate limiter, sanity checks | `references/anti-exploit.md` |

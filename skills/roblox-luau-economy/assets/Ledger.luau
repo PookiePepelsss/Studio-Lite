@@ -84,7 +84,8 @@ local function validate(wallet: Wallet, change: Change, limits: Limits): (boolea
 		if result < 0 then
 			return false, `insufficient {currency}`
 		end
-		if result > limits.maxBalance then
+		-- Only gains are capped: after a limit is lowered, richer players must still be able to spend.
+		if delta > 0 and result > limits.maxBalance then
 			return false, `{currency} over limit`
 		end
 	end
@@ -96,7 +97,7 @@ local function validate(wallet: Wallet, change: Change, limits: Limits): (boolea
 		if result < 0 then
 			return false, `not enough {kind}`
 		end
-		if result > limits.maxStack then
+		if delta > 0 and result > limits.maxStack then
 			return false, `{kind} over limit`
 		end
 	end

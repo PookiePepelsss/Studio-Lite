@@ -16,3 +16,5 @@ Any player-written text shown in other servers must be filtered for each recipie
 ## Admin and live events
 
 For events you trigger from outside the game, Open Cloud can publish to the same topics; its usage counts against the same limits. Treat those messages exactly like in-game ones: hints with ids, validated, idempotent.
+
+Open Cloud sends text, not tables. `Messenger` accepts JSON in the same shape it uses itself: `{"id": "event-2026-12-25", "sentAt": 1798156800, "body": {"event": "Boss"}}`. Reuse the id when you retry a send, and servers that already handled it drop the repeat.

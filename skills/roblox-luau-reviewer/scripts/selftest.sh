@@ -11,6 +11,12 @@ expect sec_bad.luau SEC-01 SEC-02 SEC-05
 expect pickup_race.luau DUP-10
 expect pickup_destroy.luau DUP-10
 expect dupe_trade.luau SEC-09
+expect trade_blind.luau DUP-12
+expect lock_jobid.luau DUP-11
+expect remote_function.luau SEC-03 SEC-04 SEC-09 "'price'"
+expect backdoor.luau SEC-05 SEC-10 SEC-11
+expect lifecycle.luau LIFE-01 DUP-13
+if python3 scripts/scan_luau.py evals/fixtures/comments.luau | grep -v '^--' | grep -q .; then echo "comments.luau produced leads"; status=1; fi
 if python3 scripts/scan_luau.py evals/fixtures/pickup_ok.luau | grep -q DUP-10; then echo "pickup_ok false DUP-10"; status=1; fi
 if python3 scripts/scan_luau.py evals/fixtures/clean.luau | grep -v '^--' | grep -q .; then echo "clean.luau produced leads"; status=1; fi
 [ $status -eq 0 ] && echo "selftest ok"

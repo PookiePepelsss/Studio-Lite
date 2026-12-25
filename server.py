@@ -225,32 +225,32 @@ TOOLS = [
     ), {"code": S, "live": B, "datamodel": {"type": "string", "enum": ["Edit", "Server", "Client"]}, "use": SA, "save_as": S, "full": B, "timeout": N, "max_chars": I}, ["code"]),
     tool("read", (
         "Read parts of several scripts in one call. items: \"?word word\" (the code about a topic in all scripts, best first), \"Script\" (list of functions), \"Script.fn\", \"Script:120-180\", \"Script~text\" (lines with it). "
-        "Script = name or path ending. Lines shown in the last 45 min are skipped if unchanged; again=true shows them."
+        "Script = name or path ending. Lines shown in the last 45 min are skipped; again=true shows them."
     ), {"items": SA, "again": B, "max_chars": I}, ["items"]),
     tool("steps", "Several tools in order in one call: [{tool:\"run\",code:...},{tool:\"wait\",seconds:2},...]. Stops at an error unless go_on=true; quiet=true hides a step's text.",
          {"steps": {"type": "array", "items": {"type": "object"}}}, ["steps"]),
     tool("play", "Start or stop Play.", {"start": B}, ["start"]),
-    tool("test", "Play test in one call: start, run server/client Luau, press (as press), wait `after` s (until=Luau condition on the server instead of wait), take shots (as shot views), new console lines, stop (keep_playing=true: stay). save=Name: throwaway save, deleted at the end.",
+    tool("test", "Play test in one call: start, run server/client Luau (mod(path) = the game's module), press (as press), wait `after` s (until=Luau condition on the server instead of wait), take shots (as shot views), new console lines, stop (keep_playing=true: stay). save=Name: throwaway save, deleted at the end.",
          {"server": S, "client": S, "press": SA, "save": S, "wait": N, "until": S, "after": N, "shots": {"type": "array", "items": A}, "filter": S, "errors_only": B, "keep_playing": B, "take_over": B}),
-    tool("console", "Output new since the last read (all=true: everything), repeats folded.", {"filter": S, "errors_only": B, "last": I, "all": B, "keep_stack": B}),
+    tool("console", "Output new since the last read (all=true: everything).", {"filter": S, "errors_only": B, "last": I, "all": B, "keep_stack": B}),
     tool("profile", "Slowest functions during Play, ms per second.", {"seconds": N, "side": {"type": "string", "enum": ["Server", "Client"]}, "filter": S, "top": I}),
     tool("press", "Mouse and keys in Play: do=[\"click 900 450\",\"click Buy\" (button by text or Name, \"Buy #2\"),\"down x y\",\"up x y\",\"right x y\",\"wait 0.7\",\"key E\",\"hold W 1.5\",\"type hi\"].", {"do": SA}, ["do"]),
     tool("shot", (
         "Picture of Studio. around=path: that object from 3 sides. views=[[cam xyz, target xyz],...] in one sheet (me=true: relative to the player). "
         "crop fractions. changed=true: only what changed. anim=id + times=[s]: that animation on the player (Play)."
     ), {"around": S, "views": {"type": "array", "items": A}, "me": B, "changed": B, "anim": S, "times": A, "width": I, "crop": A}),
-    tool("compare", "Labelled picture sheet of several objects (paths; path@90 turns it), copied to an empty spot. pairs=[[old,new]]: side by side plus a close-up where they differ. angles: corner front back left right top below behind. same_size=false: real proportions.",
+    tool("compare", "Labelled picture sheet of several objects (paths; path@90 turns it). pairs=[[old,new]]: side by side plus a close-up where they differ. angles: corner front back left right top below behind. same_size=false: real proportions.",
          {"items": SA, "pairs": {"type": "array", "items": SA}, "angles": SA, "same_size": B, "width": I, "file": S}),
     tool("search", "Search all scripts.", {"pattern": S, "regex": B, "case": B, "within": S, "limit": I}, ["pattern"]),
     tool("check", "Check scripts edited this session, or paths/root: compile, strict, old APIs, unknown names, GUI allow list.", {"paths": SA, "root": S}),
-    tool("skill", "Roblox Luau skills: programming, reviewer, testing, economy, networking, profiler, migration, crossserver, animation, vfx (name=roblox-luau-...; file for a reference). Load before that work.",
+    tool("skill", "studio-lite: which call does which job, read first. Roblox Luau: programming, reviewer, testing, economy, networking, profiler, migration, crossserver (name=roblox-luau-...; file for a reference).",
          {"name": S, "file": S}),
-    tool("call", "Rarer tools by name: save, undo, changes, uses, swap, model (new models), push, sync, export, upload, optimize, import_model, stats, and every StudioMCP tool (open_cloud_invoke, insert_asset...). See schema first.",
+    tool("call", "Rarer tools by name: item (place, sit, hold, break test), model (preview, upload, swap), save, undo, changes, uses, swap, push, sync, export, upload, optimize, import_model, stats, and every StudioMCP tool (open_cloud_invoke...). See schema first.",
          {"name": S, "arguments": {"type": "object"}, "max_chars": I}, ["name"]),
     tool("schema", "What a tool of call does and takes.", {"name": S}, ["name"]),
 ]
 RARE = [
-    tool("item", "Test items in one Play on a throwaway save: placed (front and behind), every seat sat on, held, broken with real mouse and back in the bag, new errors. One line per item and one picture sheet. do: only some of place sit hold break.",
+    tool("item", "Test items in one Play on a throwaway save: placed (front and behind), every seat sat on, held, broken with real mouse and back in the bag, new errors. One line per item, one picture sheet. do: only some of place sit hold break.",
          {"items": SA, "do": SA, "file": S, "wait": N, "break_limit": N}, ["items"]),
     tool("model", (
         "New models, by step. look: splits a pile of parts into objects G1.. (touching parts), lists parts, picture with a test colour per part. "
@@ -331,7 +331,8 @@ def handle(message):
     try:
         if method == "initialize":
             version = (message.get("params") or {}).get("protocolVersion", "2025-06-18")
-            result = {"protocolVersion": version, "capabilities": {"tools": {}}, "serverInfo": {"name": "studio-lite", "version": "2.0.0"}}
+            result = {"protocolVersion": version, "capabilities": {"tools": {}}, "serverInfo": {"name": "studio-lite", "version": "2.0.0"},
+                      "instructions": "Before the first Studio call of a session, load skill(name=\"studio-lite\"): it maps each job to one ready call and saves tokens."}
         elif method == "tools/list":
             result = {"tools": TOOLS}
         elif method == "tools/call":

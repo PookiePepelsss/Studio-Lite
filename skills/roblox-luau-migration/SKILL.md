@@ -11,7 +11,7 @@ Old code works, players depend on it, and saved data must survive. Migrate in sm
 
 1. **Inventory.** Run `python3 scripts/inventory.py <folder>` on the scripts (a Rojo tree, or scripts exported from Studio). It counts deprecated APIs, non-strict files, unsafe saves, polling loops, and TestEZ usage per file. Read the hits; it is heuristic.
 2. **Plan** with `references/plan-template.md`: order steps from lowest to highest risk, one concern per step:
-   1. Mechanical, behavior-preserving API swaps (`references/api-mapping.md`).
+   1. Mechanical, behavior-preserving API swaps: `python3 scripts/codemod.py <folder>` shows the diff (add `--write` after committing) and lists `REVIEW` lines it will not touch; handle those by hand with `references/api-mapping.md`.
    2. Strict mode, file by file (`references/strict-mode.md`).
    3. Structure (Rojo, module boundaries), only if asked.
    4. Data and saving (`references/data-migration.md`): the highest risk; never batched with other steps.

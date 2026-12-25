@@ -18,6 +18,7 @@ Treat every client as attacker-controlled. No client-side check is a defense.
 | Look for | Why it matters |
 |---|---|
 | `loadstring` | Arbitrary code execution; never acceptable |
+| `require(123456789)` (an asset id), obfuscated strings, long escaped literals | How infected free models work: the asset owner can change the code at any time. Remove it, then search every script for the same id |
 | `RemoteFunction:InvokeClient` | A malicious client can hang the calling thread forever |
 | Server logic, DataStore access, secrets, or admin lists in ReplicatedStorage, StarterPlayer, StarterGui, or a client-readable module | Everything there is readable by the client |
 | Values read from Attributes, ValueObjects, or Tool properties on client-owned instances | The client can edit them; never authoritative |
@@ -29,6 +30,10 @@ Treat every client as attacker-controlled. No client-side check is a defense.
 | Admin checks by player name or display name | Spoofable and changeable; use UserId or a server-side group rank lookup |
 | DataStore keys built from a client value | Writing arbitrary players' data |
 | HTTP: unvalidated response data used for state; URLs from client input | Injection and SSRF-style abuse |
+
+## Scanner signatures (leads only)
+
+`SEC-01` loadstring · `SEC-02` InvokeClient · `SEC-03` remote handler with no type checks · `SEC-04` client sends a price, amount, or id · `SEC-05` secret or webhook in code · `SEC-06` server-only API in a client-readable place · `SEC-07` no `--!strict` · `SEC-08` Attribute read in a remote file · `SEC-09` no rate limit · `SEC-10` require by asset id · `SEC-11` obfuscated code · `LIFE-01` `PlayerAdded` without a loop over players who already joined. RemoteFunctions (`OnServerInvoke`) and handlers connected by name are checked like inline ones. Files are scanned one at a time: a check that lives in another module shows up as a lead to dismiss.
 
 ## Report notes
 

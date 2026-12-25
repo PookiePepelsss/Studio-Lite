@@ -41,6 +41,8 @@ function Fuzz.values(): { any }
 		{ amount = -100, price = 0 },
 		cyclic,
 		deep,
+		{ [0] = 1, [-1] = 2, [1.5] = 3 },
+		buffer.create(0),
 		function() end,
 	}
 	-- Engine values only exist inside Roblox; skip them elsewhere (Lune).
@@ -69,12 +71,38 @@ function Fuzz.argumentLists(expectedCount: number): { { any } }
 	return lists
 end
 
+-- Takes one valid argument list and replaces one argument at a time with every hostile value.
+-- argumentLists() fills every slot with junk, so a check on the first argument hides a missing
+-- check on the second; this finds it.
+function Fuzz.mutations(valid: { any }): { { any } }
+	local count = #valid
+	local lists: { { any } } = {}
+	for index = 1, count do
+		for _, value in Fuzz.values() do
+			local args = table.clone(valid)
+			args[index] = value
+			lists[#lists + 1] = args
+		end
+		local missing = table.clone(valid)
+		missing[index] = nil
+		lists[#lists + 1] = missing
+	end
+	return lists
+end
+
 -- Calls handler(player, ...) with every hostile list.
 -- Returns the inputs that made the handler error; a well-written handler returns an empty list.
-function Fuzz.run(handler: (player: any, ...any) -> (), player: any, expectedCount: number): { { any } }
+-- Pass `valid`, one accepted argument list, to also mutate each position; then assert that no
+-- state changed, because a handler that quietly accepts junk does not error.
+function Fuzz.run(handler: (player: any, ...any) -> (), player: any, expectedCount: number, valid: { any }?): { { any } }
 	local crashed: { { any } } = {}
-	for _, args in Fuzz.argumentLists(expectedCount) do
-		local ok = pcall(handler, player, table.unpack(args, 1, #args))
+	local lists = Fuzz.argumentLists(expectedCount)
+	if valid then
+		local mutated = Fuzz.mutations(valid)
+		table.move(mutated, 1, #mutated, #lists + 1, lists)
+	end
+	for _, args in lists do
+		local ok = pcall(handler, player, table.unpack(args, 1, math.max(#args, expectedCount)))
 		if not ok then
 			crashed[#crashed + 1] = args
 		end

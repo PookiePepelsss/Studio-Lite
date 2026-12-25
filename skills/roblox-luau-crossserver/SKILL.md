@@ -22,7 +22,7 @@ Anything that crosses a server boundary can arrive late, twice, or not at all, a
 
 1. Draw the flow: which server knows what, what crosses the boundary, and what happens if each message or call fails or repeats.
 2. Pick the primitive: teleport (`references/teleports.md`), lock or queue or presence on MemoryStore (`references/matchmaking.md`), broadcast on MessagingService (`references/messaging.md`).
-3. Build on the assets: `assets/MemoryLock.luau`, `assets/Teleporter.luau`, `assets/Messenger.luau`.
+3. Build on the assets: `MemoryLock.luau`, `Teleporter.luau`, `Messenger.luau`, `MatchQueue.luau` with `Matchmaker.luau` (queues), `Leaderboard.luau` (global top lists). All are tested on a fake Roblox with failures injected; copy them instead of rewriting them.
 4. Compute the budget for the target concurrency and state it.
 5. List the failure cases for `roblox-luau-testing`: message lost, message duplicated, teleport fails, player leaves mid-flow, server crashes holding a lock.
 
@@ -43,3 +43,4 @@ Anything that crosses a server boundary can arrive late, twice, or not at all, a
 | Teleports, reserved and VIP servers, parties, failures, data handoff | `references/teleports.md` |
 | Matchmaking queues, presence, locks on MemoryStore | `references/matchmaking.md` |
 | MessagingService patterns, dedupe, sizing | `references/messaging.md` |
+| Global leaderboards: all-time, weekly, current amount | `references/leaderboards.md` |

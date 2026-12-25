@@ -19,6 +19,7 @@ Net.serve({
 	{ name = "BuyItem", validate = Schema.args(Schema.oneOf({ "Sword", "Shield", "Potion" })), burst = 2, perSecond = 1 },
 	{ name = "Aim", unreliable = true, validate = Schema.args(Schema.vector3(10000)), burst = 30, perSecond = 30 },
 	{ name = "StateDelta", validate = Schema.args(), burst = 0, perSecond = 0 }, -- server-to-client only: no Net.on
+	{ name = "StateReady", validate = Schema.args(), burst = 2, perSecond = 0.2 }, -- the client asks for its snapshot
 }, function(player, remoteName, reason)
 	Violations.flag(player, `{remoteName}: {reason}`)
 end)
@@ -32,7 +33,12 @@ Rules:
 - `Net`, `Schema`, and `Replicator` live in `ReplicatedStorage.Shared` (the client needs `Net.remote`); handlers, prices, and violations stay in `ServerScriptService`.
 - A server-to-client-only remote gets `burst = 0` and no `Net.on`; client fires reach no handler. To count them as violations, add `Net.on(name, function() end)`: the schema and zero burst reject every call first.
 - Rate limits are per player, per remote. Size them to legitimate play plus a margin; log violations for a week before tightening.
+- `Schema.optional(...)` as a last argument may be left out of the call entirely. Extra arguments are always rejected.
 - Handlers receive values the schema already proved; they still apply game rules (cooldown, ownership, distance, cost) from server state.
+
+## State replication
+
+`Replicator.server("StateDelta", "StateReady")` on the server, `Replicator.client(...)` on the client. The client asks for a snapshot after it starts listening, then receives deltas, so players who join late or load slowly never miss state. `view.observe("Coins", updateLabel)` runs now and on every change; clearing a key sends a removal (a `nil` inside a table is silently dropped by remotes). A player's own value wins over a shared value with the same key; clearing the own value brings the shared one back. Setting a plain value to what it already is sends nothing.
 
 ## Handler shape
 
@@ -53,12 +59,13 @@ return table.freeze(Combat)
 --!strict
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Net = require(ReplicatedStorage.Shared.Net)
+local Replicator = require(ReplicatedStorage.Shared.Replicator)
 
 local attack = Net.remote("Attack") :: RemoteEvent
-local stateDelta = Net.remote("StateDelta") :: RemoteEvent
+local view = Replicator.client("StateDelta", "StateReady")
 
-stateDelta.OnClientEvent:Connect(function(changes: { [string]: any })
-	-- apply to local view state; never trust it for anything that matters on the server
+view.observe("Coins", function(coins: number?)
+	-- update the label; the server never reads this value back
 end)
 
 local function requestAttack(target: Model)

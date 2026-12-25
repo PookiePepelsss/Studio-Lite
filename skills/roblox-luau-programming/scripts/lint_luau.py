@@ -50,12 +50,32 @@ ALLOC = [
     (re.compile(r":GetPlayers\s*\(|:GetChildren\s*\(|:GetDescendants\s*\("), "array-returning call"),
     (re.compile(r"Instance\.new\s*\("), "Instance.new"),
 ]
-CLIENT_NAMES = re.compile(r"OnServerEvent\s*:\s*Connect\s*\(\s*function\s*\(\s*\w+\s*,[^)]*\b(damage|dmg|amount|price|cost|reward|coins?|userid|key|datastorekey|result)\b", re.I)
+CLIENT_NAMES = re.compile(r"(?:OnServerEvent\s*:\s*(?:Connect|Once)\s*\(|OnServerInvoke\s*=)\s*function\s*\(\s*\w+\s*,[^)]*\b(damage|dmg|amount|price|cost|reward|coins?|userid|key|datastorekey|result)\b", re.I)
+
+
+TOKEN = re.compile(
+    r"--\[(=*)\[.*?(?:\]\1\]|\Z)"  # block comment
+    r"|--[^\n]*"  # line comment
+    r"|\[(=*)\[.*?(?:\]\2\]|\Z)"  # long string
+    r"|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`",
+    re.S,
+)
+
+
+def without_comments(source: str, keep_strings: bool = True) -> str:
+    """Blank out comments (and, if asked, text in quotes), keeping line numbers."""
+    def replace(match):
+        text = match.group(0)
+        if keep_strings and not text.startswith("--"):
+            return text
+        return re.sub(r"[^\n]", " ", text)
+
+    return TOKEN.sub(replace, source)
 
 
 def handlers_take_payload(joined: str) -> bool:
-    """False when every OnServerEvent handler is an inline function with at most the player parameter."""
-    connects = re.findall(r"OnServerEvent\s*:\s*Connect\s*\(\s*(function\s*\(([^)]*)\))?", joined)
+    """False when every remote handler is an inline function with at most the player parameter."""
+    connects = re.findall(r"(?:OnServerEvent\s*:\s*(?:Connect|Once)\s*\(|OnServerInvoke\s*=)\s*(function\s*\(([^)]*)\))?", joined)
     if not connects:
         return False
     for whole, params in connects:
@@ -84,7 +104,7 @@ def hot_blocks(lines):
         depth = 0
         body = []
         for j in range(i, len(lines)):
-            code = re.sub(r"--.*", "", lines[j])
+            code = lines[j]
             opens = len(re.findall(r"\bfunction\b", code)) + len(re.findall(r"\b(?:then|do|repeat)\b", code))
             opens -= len(re.findall(r"\belseif\b", code))
             closes = len(re.findall(r"\bend\b", code)) + len(re.findall(r"\buntil\b", code))
@@ -101,12 +121,20 @@ def check(name: str, src: str):
     if re.match(r"\s*(?:--!strict\s*)?--\s*(?:OLD|BAD)\b", src):
         return problems  # deliberate before-example in documentation
     lines = src.splitlines()
-    code_lines = [re.sub(r"--.*", "", l) if not l.lstrip().startswith("--!") else l for l in lines]
+    code_lines = without_comments(src).splitlines()
     first = next((l.strip() for l in lines if l.strip()), "")
     if first != "--!strict" and not any(l.strip() == "--!strict" for l in lines[:3]):
         problems.append("missing --!strict at top")
 
-    top_literals = [l for l in lines if (l and not l[0].isspace()) and (LITERAL_LOCAL.match(l) or ALLCAPS_LOCAL.match(l) or CONFIG_TABLE.match(l))]
+    def reassigned(line: str) -> bool:
+        """Module state that starts at a literal and is assigned later is not a fixed value."""
+        m = re.match(r"(?:local|const)\s+(\w+)", line)
+        if not m:
+            return False
+        name = re.escape(m.group(1))
+        return any(re.match(rf"\s*{name}\s*(?:[-+*/]|\.\.)?=[^=]", other) or re.search(rf"[,\s]{name}\s*=[^=]", other.split("--")[0]) and not other.lstrip().startswith(("local", "const")) for other in lines if other is not line)
+
+    top_literals = [l for l in lines if (l and not l[0].isspace()) and (LITERAL_LOCAL.match(l) or ALLCAPS_LOCAL.match(l) or CONFIG_TABLE.match(l)) and not (LITERAL_LOCAL.match(l) and reassigned(l))]
     if top_literals:
         problems.append(f"top-level fixed-value locals ({len(top_literals)}): {top_literals[0].strip()[:60]}")
 
@@ -115,16 +143,18 @@ def check(name: str, src: str):
         if pattern.search(joined):
             problems.append(f"deprecated/banned: {label}")
 
-    if "GetAsync" in joined and "SetAsync" in joined:
+    # MemoryStore entries expire by design: setting one is not an unsafe save.
+    memory_only = "MemoryStoreService" in joined and "DataStoreService" not in joined
+    if "GetAsync" in joined and "SetAsync" in joined and not memory_only:
         problems.append("GetAsync + SetAsync read-modify-write")
-    if re.search(r"\bSetAsync\s*\(", joined) and "UpdateAsync" not in joined:
+    if re.search(r"\bSetAsync\s*\(", joined) and "UpdateAsync" not in joined and not memory_only:
         problems.append("SetAsync without UpdateAsync")
-    if "GetDataStore" in joined:
+    if "GetDataStore" in joined and "MockRoblox" not in joined:  # specs only look inside the fake store
         if "BindToClose" not in joined:
             problems.append("DataStore code without BindToClose save")
         if not re.search(r"\bloaded\b", joined, re.I):
             problems.append("DataStore code without a loaded flag")
-        if "UpdateAsync" not in joined:
+        if "UpdateAsync" not in joined and "SessionStore" not in joined:  # SessionStore wraps it
             problems.append("DataStore code without UpdateAsync")
 
     for start, body in hot_blocks(code_lines):
@@ -143,11 +173,10 @@ def check(name: str, src: str):
     if re.search(r"\b(?:UpdateAsync|GetAsync|SetAsync|RequestAsync|IncrementAsync)\s*\(", joined):
         if "pcall" not in joined and not re.search(r"\b[Rr]etry\b", joined):
             problems.append("external call (DataStore/HTTP) with no pcall or retry wrapper")
-    if "OnServerEvent" in joined and handlers_take_payload(joined) and not re.search(r"\b(?:typeof|type)\s*\(|\bvalidate\w*\s*\(|\bSchema\.", joined):
+    if re.search(r"OnServerEvent|OnServerInvoke", joined) and handlers_take_payload(joined) and not re.search(r"\b(?:typeof|type)\s*\(|\bvalidate\w*\s*\(|\bSchema\.", joined):
         problems.append("remote handler with no typeof/type validation")
 
     uses_export = re.search(r"^export\s+(?:local|const|function)\b", src, re.M)
-    uses_cyclic_beta = uses_export
     if uses_export:
         header = "\n".join(lines[:6]).lower()
         if "beta" not in header:

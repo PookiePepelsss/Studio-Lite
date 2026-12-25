@@ -12,6 +12,7 @@ export type Expectation = {
 	toBeTruthy: () -> (),
 	toBeType: (typeName: string) -> (),
 	toThrow: (pattern: string?) -> (),
+	toContain: (expected: any) -> (), -- text inside a string, or an element of an array
 	never: Expectation,
 }
 
@@ -27,11 +28,34 @@ export type Result = {
 local suites: { Suite } = {}
 local currentSuite: Suite? = nil
 
-local function format(value: any): string
+-- Short, readable, and stable, so a failure shows what differs instead of two table addresses.
+local function format(value: any, depth: number?): string
+	const maxDepth = 3
+	const maxEntries = 12
 	if type(value) == "string" then
 		return string.format("%q", value)
 	end
-	return tostring(value)
+	if type(value) ~= "table" or getmetatable(value) ~= nil then
+		return tostring(value)
+	end
+	local level = depth or 0
+	if level >= maxDepth then
+		return "{...}"
+	end
+	local entries: { string } = {}
+	for key, inner in value do
+		local text = format(inner, level + 1)
+		entries[#entries + 1] = if type(key) == "number" and key >= 1 and key <= #value then text else `{tostring(key)} = {text}`
+	end
+	if #value == 0 then
+		table.sort(entries)
+	end
+	if #entries > maxEntries then
+		local hidden = #entries - maxEntries
+		entries = table.move(entries, 1, maxEntries, 1, {})
+		entries[#entries + 1] = `... {hidden} more`
+	end
+	return if #entries == 0 then "{}" else "{ " .. table.concat(entries, ", ") .. " }"
 end
 
 local function deepEqual(a: any, b: any, seen: { [any]: any }): boolean
@@ -85,6 +109,17 @@ local function makeExpectation(actual: any, negated: boolean): Expectation
 	function expectation.toBeType(typeName: string)
 		check(typeof(actual) == typeName, `type {typeof(actual)} to be {typeName}`)
 	end
+	function expectation.toContain(expected: any)
+		local found = false
+		if type(actual) == "string" then
+			found = string.find(actual, expected, 1, true) ~= nil
+		elseif type(actual) == "table" then
+			for _, element in actual do
+				found = found or deepEqual(element, expected, {})
+			end
+		end
+		check(found, `{format(actual)} to contain {format(expected)}`)
+	end
 	function expectation.toThrow(pattern: string?)
 		assert(type(actual) == "function", "toThrow needs a function")
 		local ok, err = pcall(actual)
@@ -104,9 +139,15 @@ function TestKit.expect(actual: any): Expectation
 end
 
 function TestKit.describe(name: string, body: () -> ())
-	local suite: Suite = { name = name, tests = {}, before = {}, after = {} }
-	suites[#suites + 1] = suite
 	local previous = currentSuite
+	-- A nested describe runs its parent's hooks too, and shows the parent's name.
+	local suite: Suite = {
+		name = if previous then `{previous.name} > {name}` else name,
+		tests = {},
+		before = if previous then table.clone(previous.before) else {},
+		after = if previous then table.clone(previous.after) else {},
+	}
+	suites[#suites + 1] = suite
 	currentSuite = suite
 	body()
 	currentSuite = previous
