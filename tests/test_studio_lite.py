@@ -1,5 +1,6 @@
 """Tests that need no Roblox Studio: python -m unittest discover tests"""
 
+import inspect
 import json
 import os
 import re
@@ -340,8 +341,9 @@ class Pieces(unittest.TestCase):
     def go(self, action, path, replies, **more):
         calls = []
 
-        def fake(code, *_, **__):
-            calls.append(code)
+        def fake(*args, **named):
+            inspect.signature(core.run_luau).bind(*args, **named)  # a setting the real one does not know must fail here too
+            calls.append(args[0])
             return True, replies.pop(0) if replies else "1", []
 
         with mock.patch.object(pieces, "run_luau", fake), mock.patch.object(pieces, "send_string", lambda *_: "REF"), \

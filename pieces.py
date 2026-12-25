@@ -187,7 +187,7 @@ def upload(arguments, studio_id):
             lines.append(f"{piece['name']} {had['id']} (already uploaded)")
             continue
         name = (arguments.get("name") if len(pieces) == 1 else None) or piece["name"]
-        ok, text, _ = run_luau(UPLOAD % (packed([piece], studio_id), long_string(name[:50]), int(owner), kind), studio_id=studio_id, exact=True, timeout=90)
+        ok, text, _ = run_luau(UPLOAD % (packed([piece], studio_id), long_string(name[:50]), int(owner), kind), studio_id=studio_id, exact=True)
         words = text.split()
         if not ok or len(words) < 2 or words[0] != "Success" or not words[1].isdigit():
             lines.append(f"{piece['name']} FAILED: {text[:300]}")

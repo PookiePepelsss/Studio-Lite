@@ -160,7 +160,10 @@ class Session:
         self.pictures = []
 
     def __enter__(self):
-        if mode(self.studio_id) != "Edit":
+        now = mode(self.studio_id)
+        if now == "?":
+            raise RuntimeError(f"Studio {self.studio_id} is not connected; it gets a new id when the place is reopened (list_roblox_studios)")
+        if now != "Edit":
             raise RuntimeError("Play is already running, maybe the user is testing")
         if not wait_stopped(self.studio_id):
             raise RuntimeError("the last play session is still closing")
