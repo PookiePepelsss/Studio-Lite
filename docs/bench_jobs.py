@@ -1,6 +1,6 @@
 """The baseplate jobs, each done two ways. Both ways must reach the same result; that is checked after every run.
 
-ways: mcp = Roblox's Studio MCP alone, lite = Studio Lite."""
+ways: mcp = Roblox's Studio MCP alone, lite = Studio Lite, used the way its skill says: what is known goes in one call."""
 
 import json
 import os
@@ -115,25 +115,27 @@ def photo(camera, target, side="Edit"):
     return {"capture_id": "bench", "datamodel_type": side, "camera_position": [round(v, 2) for v in camera], "look_at_position": [round(v, 2) for v in target]}
 
 
+def skill(way, call, state):
+    """Studio Lite tells every session to load its skill first; that costs tokens too."""
+    if way == "lite":
+        call("skill", {"name": "studio-lite"})
+
+
 def topics(way, call, state):
     if way == "lite":
-        shown, state["ranges"] = "", {}
-        for words, lines in MUST_FIND.items():
-            answer = call("read", {"items": ["?" + words]})
-            shown += answer  # a line shown with an earlier topic is skipped on purpose, so it counts as found
-            missed = [line for line in lines if line not in shown]
-            if missed:
-                raise RuntimeError(f"?{words} missed: {missed}")
-            path, ranges = "", []
-            for name, first, last in re.findall(r"^== (.*):(\d+)-(\d+)$", answer, re.M):
-                path = name or path
-                ranges.append((path, int(first), int(last)))
-            state["ranges"][words] = ranges
+        answer = call("read", {"items": ["?" + words for words in MUST_FIND], "max_chars": 60000})
+        missed = [line for lines in MUST_FIND.values() for line in lines if line not in answer]
+        if missed:
+            raise RuntimeError(f"topics missed: {missed}")
+        path, state["ranges"] = "", []
+        for name, first, last in re.findall(r"^== (.*):(\d+)-(\d+)$", answer, re.M):
+            path = name or path
+            state["ranges"].append((path, int(first), int(last)))
         return
-    for words, ranges in state["ranges"].items():
+    for words in MUST_FIND:
         call("script_grep", {"query": words.split()[0], "datamodel_type": "Edit"})
-        for path, first, last in ranges:
-            call("script_read", ranged(path, first, last))
+    for path, first, last in state["ranges"]:
+        call("script_read", ranged(path, first, last))
 
 
 def again(way, call, state):
@@ -211,8 +213,8 @@ def pile(way, call, state):
             else:
                 name = line.split(":")[0]
         plan = {g: {"name": n, "parts": NAMES[n]} for g, found in groups.items() for n in NAMES if set(NAMES[n]) == found}
-        call("call", {"name": "model", "arguments": {"action": "name", "target": "Workspace.Pile", "groups": plan}})
-        call("call", {"name": "model", "arguments": {"action": "fit", "target": "Workspace.Pile", "like": "Workspace.Olds"}})
+        call("steps", {"steps": [{"tool": "model", "action": "name", "target": "Workspace.Pile", "groups": plan},
+                                 {"tool": "model", "action": "fit", "target": "Workspace.Pile", "like": "Workspace.Olds"}]})
     else:
         call("execute_luau", {"code": SORT, "datamodel_type": "Edit"})
         for z in (-20, -27, -34):
@@ -254,6 +256,7 @@ def shuffle(seed):
 
 
 JOBS = {
+    "Load the Studio Lite skill": skill,
     "Find the code about 10 topics": topics, "Read 10 functions, later again": again, "Read one script top to bottom": whole, "List the functions of 8 scripts": functions,
     "Change 6 scripts and undo it": edit, "Replace an image in 12 objects and 3 scripts": image, "Compare 2 pairs of models up close": compare, "Look at 6 places on the map": spots,
     "Sort, name and size 58 loose parts": pile, "Play test with 3 pictures": play,

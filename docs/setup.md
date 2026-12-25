@@ -75,7 +75,7 @@ Open a new Baseplate, then:
 
 ```powershell
 python docs/bench_place.py
-python docs/benchmark.py --rounds 20
+python docs/benchmark.py --rounds 30
 ```
 
 Text counts as characters / 4, pictures as width x height / 750. The fixed cost of the tool lists is not counted.

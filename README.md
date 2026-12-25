@@ -12,17 +12,18 @@ turns whole jobs, like a play test or a model swap, into one call.
 ## Before and after
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/tokens-before-after-dark.svg">
-  <img alt="Tokens for the same work: 1,001,001 with Roblox's Studio MCP, 268,215 with Studio Lite" src="docs/images/tokens-before-after-light.svg" width="760">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/tokens-with-skill-dark.svg">
+  <img alt="Tokens for the same work: 1,500,797 with Roblox's Studio MCP, 409,893 with Studio Lite" src="docs/images/tokens-with-skill-light.svg" width="760">
 </picture>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/calls-before-after-dark.svg">
-  <img alt="Calls for the same work: 2,300 with Roblox's Studio MCP, 480 with Studio Lite" src="docs/images/calls-before-after-light.svg" width="760">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/calls-with-skill-dark.svg">
+  <img alt="Calls for the same work: 3,450 with Roblox's Studio MCP, 450 with Studio Lite" src="docs/images/calls-with-skill-light.svg" width="760">
 </picture>
 
-Measured over a million tokens in a generated test place. In one long real session it saved about half. The tools
-themselves take longer (34 against 22 seconds per round in the newest version), because every script edit is checked.
+Measured over 1.5 million tokens in generated test places, by a [script](docs/benchmark.py) that does the same jobs both ways and
+follows the [Studio Lite skill](skills/studio-lite/SKILL.md). Loading the skill is counted. In one long real session it saved about
+half. The tools themselves take longer (36 against 24 seconds per round), because every script edit is checked.
 
 ## Install
 

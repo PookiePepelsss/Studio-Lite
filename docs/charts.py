@@ -69,30 +69,38 @@ def paired_bars(m, rows, unit, scale_max, ticks, label_width, width, title, subt
     return svg(width, height, m, "".join(body), title), height
 
 
-# (job, tokens before, tokens after, calls before, calls after): docs/benchmark.py, 20 rounds added up, 2026-12-24
+# (job, tokens before, tokens after, calls before, calls after): docs/benchmark.py, 30 rounds added up, 2026-12-25
 JOBS = [
-    ("Look at models and the map", 465575, 36495, 280, 40),
-    ("Find and read code", 265875, 114894, 1480, 280),
-    ("Sort, name and size models", 145860, 87800, 100, 60),
-    ("Play test with pictures", 102240, 9720, 160, 20),
-    ("Edit scripts, swap images", 21451, 19306, 280, 80),
+    ("Look at models and the map", 698351, 54734, 420, 60),
+    ("Find and read code", 398106, 171453, 2220, 150),
+    ("Sort, name and size models", 218790, 131730, 150, 60),
+    ("Play test with pictures", 153360, 14580, 240, 30),
+    ("Edit scripts, swap images", 32190, 15226, 420, 120),
+    ("Load the Studio Lite skill", 0, 22170, 0, 30),
 ]
-SOURCE = "Same ten jobs done both ways, 20 rounds, with the same results."
+SOURCE = "Same ten jobs done both ways, 30 rounds, with the same results. Studio Lite used the way its skill says."
+
+
+def totals(before, after):
+    first, second = sum(job[before] for job in JOBS), sum(job[after] for job in JOBS)
+    return first, second, round(100 * (1 - second / first))
 
 
 def tokens_chart(m):
+    first, second, less = totals(1, 2)
     rows = [(job, before / 1000, after / 1000, f"{before:,}", f"{after:,}") for job, before, after, _, _ in JOBS]
-    return paired_bars(m, rows, "k", 500, [0, 100, 200, 300, 400, 500], 210, 760, "73% fewer tokens", "1,001,001 tokens before, 268,215 after", SOURCE)
+    return paired_bars(m, rows, "k", 800, [0, 200, 400, 600, 800], 210, 760, f"{less}% fewer tokens", f"{first:,} tokens before, {second:,} after", SOURCE)
 
 
 def calls_chart(m):
+    first, second, less = totals(3, 4)
     rows = [(job, before, after, f"{before:,}", f"{after:,}") for job, _, _, before, after in JOBS]
-    return paired_bars(m, rows, "", 1600, [0, 400, 800, 1200, 1600], 210, 760, "79% fewer calls", "2,300 calls before, 480 after", SOURCE)
+    return paired_bars(m, rows, "", 2400, [0, 600, 1200, 1800, 2400], 210, 760, f"{less}% fewer calls", f"{first:,} calls before, {second:,} after", SOURCE)
 
 
 def main():
     os.makedirs(OUT, exist_ok=True)
-    for name, build in (("tokens-before-after", tokens_chart), ("calls-before-after", calls_chart)):
+    for name, build in (("tokens-with-skill", tokens_chart), ("calls-with-skill", calls_chart)):
         for mode, palette in MODES.items():
             content, _ = build(palette)
             with open(os.path.join(OUT, f"{name}-{mode}.svg"), "w", encoding="utf-8") as handle:
