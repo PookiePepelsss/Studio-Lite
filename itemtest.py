@@ -81,13 +81,14 @@ AIM = """
 local made, eye = _G.slItems[%d], Vector3.new(%f, %f, %f)
 local middle, size = Vector3.new(%f, %f, %f), Vector3.new(%f, %f, %f)
 local rules = RaycastParams.new()
-local unseen = { me.Character }
-for _, d in made:GetDescendants() do if d:IsA("BasePart") and d.Transparency >= 1 then unseen[#unseen + 1] = d end end
-rules.FilterDescendantsInstances = unseen
+local seen = {}
+for _, d in { made, unpack(made:GetDescendants()) } do if d:IsA("BasePart") and d.Transparency < 1 then seen[#seen + 1] = d end end
+rules.FilterType = Enum.RaycastFilterType.Include
+rules.FilterDescendantsInstances = seen
 for _, y in { 0, 0.35, -0.35, 0.48, -0.48 } do for _, x in { 0, 0.25, -0.25, 0.45, -0.45 } do for _, z in { 0, -0.4, 0.4 } do
 	local spot = middle + Vector3.new(size.X * x, size.Y * y, size.Z * z)
 	local hit = workspace:Raycast(eye, (spot - eye) * 1.2, rules)
-	if hit and hit.Instance:IsDescendantOf(made) then return HttpService:JSONEncode({ hit.Position.X, hit.Position.Y, hit.Position.Z }) end
+	if hit then return HttpService:JSONEncode({ hit.Position.X, hit.Position.Y, hit.Position.Z }) end
 end end end
 return HttpService:JSONEncode({})"""
 CAMERA = """
