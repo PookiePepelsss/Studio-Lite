@@ -52,6 +52,10 @@ because Studio Lite starts `StudioMCP.exe` itself. Keep Studio's own MCP setting
 - `ignore`: scripts whose path contains one of these words are left out of topic reading (old copies, plugins).
 - `typecheck`: the first script edit downloads [luau-lsp](https://github.com/JohnnyMorganz/luau-lsp) 1.71.0
   (about 6 MB, SHA-256 checked) into `~/.studio-lite/tools`. Set it to `false` to turn that off.
+- `item_test`: Luau file for the `item` tool (default `~/.studio-lite/item_test.luau`). It runs on the server in Play and returns a table with
+  `breaker` (tool that breaks things), `start(count, gap)` (build a floor for that many items, `gap` studs apart; returns `{x, y, z, mouseUp, ignore}`: floor middle,
+  pixels the game's mouse aim sits above the screen middle, console patterns to leave out), `stand(x, z)`, `give(name, amount)`, `have(name)`, `place(name, x)` (returns the block, or nil and why),
+  `hold(name)` (returns the tool), `clear()` and `key(name)` (hotbar key like `"One"`). `me` is the player, `mod(path)` the module the game uses.
 - `test_save`: how your game is told to use a test store, for `test` with `save`. Your game reads the attribute when Play starts and, only in Studio, opens stores named `<value>_<store>` instead of the real ones:
 
   ```json

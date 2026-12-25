@@ -15,6 +15,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import extras  # noqa: E402
+import itemtest  # noqa: E402
 import jobs  # noqa: E402
 import models  # noqa: E402
 import features  # noqa: E402
@@ -249,11 +250,15 @@ TOOLS = [
     tool("schema", "What a tool of call does and takes.", {"name": S}, ["name"]),
 ]
 RARE = [
+    tool("item", "Test items in one Play on a throwaway save: placed (front and behind), every seat sat on, held, broken with real mouse and back in the bag, new errors. One line per item and one picture sheet. do: only some of place sit hold break.",
+         {"items": SA, "do": SA, "file": S, "wait": N, "break_limit": N}, ["items"]),
     tool("model", (
         "New models, by step. look: splits a pile of parts into objects G1.. (touching parts), lists parts, picture with a test colour per part. "
         "name: groups={G1:{name,parts:{\"Cube.01\":\"Blanket f0665e [Material]\"}}}. fit: scales to the old one's size (like=old, or a folder of olds by name; mode fit=same floor space, height, size, stretch, none). "
-        "place: into=[block, tool] swaps the visible parts for the new ones, same spot and direction, held one welded; turn=degrees, dry_run."
-    ), {"action": {"type": "string", "enum": ["look", "name", "fit", "place"]}, "target": S, "groups": {"type": "object"}, "like": S, "into": SA, "mode": S, "modes": {"type": "object"}, "turn": N, "dry_run": B, "force": B, "gap": N}, ["action", "target"]),
+        "place: into=[block, tool] swaps the visible parts for the new ones, same spot and direction, held one welded; turn=degrees, dry_run. "
+        "From a mesh file (json {Piece:{t:[[p,p,p]..],c:[hex per triangle]}}, studs), part=Piece: preview (file, target=old one: old next to new, nothing uploaded, picture=file.png), "
+        "upload (file, name; the same mesh never twice), swap (file, into=[block, tool]: same bottom and middle, held one as long as before or held=studs; sink=y: the file's own position in the Root, y studs moved)."
+    ), {"action": {"type": "string", "enum": ["look", "name", "fit", "place", "preview", "upload", "swap"]}, "target": S, "groups": {"type": "object"}, "like": S, "into": SA, "mode": S, "modes": {"type": "object"}, "turn": N, "dry_run": B, "force": B, "gap": N, "file": S, "part": S, "picture": S, "held": N, "sink": N, "angles": SA}, ["action"]),
     tool("save", "Save the open place, like Ctrl+S. Never publishes. Only when the user asked to save; each save is a new place version. notes=title for it.", {"notes": S}),
     tool("export", (
         "Write a model's meshes to file.obj+.mtl for Blender (pivot space, part colours). Lists triangles per piece, finds inside-out pieces and flips them (fix=false: leave)."
@@ -298,6 +303,7 @@ HANDLERS = {
     "compare": jobs.tool_compare,
     "uses": jobs.tool_uses,
     "model": models.tool_model,
+    "item": itemtest.tool_item,
     "swap": jobs.tool_swap,
     "push": extras.tool_push,
     "test": features.tool_test,

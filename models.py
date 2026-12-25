@@ -3,6 +3,7 @@
 import json
 
 import jobs
+import pieces
 from core import long_string, run_luau, studio, text_result
 
 PAINT = ("red ff0000", "green 00c000", "blue 0040ff", "yellow ffff00", "pink ff00ff", "cyan 00ffff", "orange ff8000", "white ffffff",
@@ -199,9 +200,12 @@ return out"""
 
 
 def tool_model(arguments):
-    """action look, name, fit or place."""
-    action, target = arguments.get("action", "look"), arguments["target"]
+    """action look, name, fit or place for parts in Studio; preview, upload or swap for a mesh file."""
+    action = arguments.get("action", "look")
     studio_id = studio.pick(arguments.get("studio_id"))
+    if action in pieces.ACTIONS:
+        return pieces.ACTIONS[action](arguments, studio_id)
+    target = arguments["target"]
     gap = float(arguments.get("gap", 0.05))
     mode = arguments.get("mode", "fit")
     if mode not in ("fit", "height", "size", "stretch", "none"):
@@ -226,6 +230,6 @@ def tool_model(arguments):
         code = PLACE % (long_string(target), long_string(json.dumps([into] if isinstance(into, str) else into)), long_string(mode),
                         float(arguments.get("turn", 0)), "true" if arguments.get("dry_run") else "false", "true" if arguments.get("force") else "false")
     else:
-        return text_result("action is look, name, fit or place", True)
+        return text_result("action is look, name, fit, place, preview, upload or swap", True)
     ok, text, _ = run_luau(code, studio_id=studio_id, exact=True)
     return text_result(text, not ok, int(arguments.get("max_chars", 6000)))

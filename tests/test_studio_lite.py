@@ -12,8 +12,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import core
 import extras
 import features
+import itemtest
 import jobs
 import models
+import pieces
 import play
 import quality
 import reader
@@ -322,6 +324,83 @@ class Log(unittest.TestCase):
                 with open(path, "w", encoding="utf-8") as handle:
                     handle.write(text)
                 self.assertEqual(play.still_stopping(path), expected)
+
+
+class Pieces(unittest.TestCase):
+    TRIANGLES = {"t": [[[0, 0, 0], [2, 0, 0], [0, 4, 0]], [[0, 0, 0], [0, 4, 0], [0, 0, 6]]], "c": ["ff0000", "00ff00"]}
+
+    def write(self, data):
+        folder = tempfile.mkdtemp()
+        path = os.path.join(folder, "parts.json")
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(data, handle)
+        return path
+
+    def go(self, action, path, replies, **more):
+        calls = []
+
+        def fake(code, *_, **__):
+            calls.append(code)
+            return True, replies.pop(0) if replies else "1", []
+
+        with mock.patch.object(pieces, "run_luau", fake), mock.patch.object(pieces, "send_string", lambda *_: "REF"), \
+                mock.patch.object(pieces, "config", lambda: {"group_id": 5}):
+            return pieces.ACTIONS[action]({"file": path, **more}, "one"), calls
+
+    def test_centres_and_measures(self):
+        _, (piece,) = pieces.load(self.write({"A": self.TRIANGLES}))
+        self.assertEqual((piece["m"], piece["size"]), ([1, 2, 3], [2, 4, 6]))
+        self.assertEqual(piece["t"][0], [1, -1, -2, -3, 1, -2, -3, -1, 2, -3])
+
+    def test_colours_must_match_triangles(self):
+        with self.assertRaises(ValueError):
+            pieces.load(self.write({"A": {"t": self.TRIANGLES["t"], "c": ["ff0000"]}}))
+
+    def test_same_mesh_uploads_once(self):
+        path = self.write({"A": self.TRIANGLES})
+        result, calls = self.go("upload", path, ["Success 123456"])
+        self.assertEqual((core.text_of(result), len(calls)), ("A 123456", 1))
+        result, calls = self.go("upload", path, [])
+        self.assertIn("already uploaded", core.text_of(result))
+        self.assertEqual(calls, [])
+
+    def test_failed_upload_is_not_remembered(self):
+        path = self.write({"A": self.TRIANGLES})
+        result, _ = self.go("upload", path, ["Unknown nil"])
+        self.assertTrue(result["isError"])
+        self.assertEqual(pieces.ids_of(path), {})
+
+    def test_changed_mesh_cannot_be_swapped_in(self):
+        path = self.write({"A": self.TRIANGLES})
+        self.go("upload", path, ["Success 123456"])
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"A": {**self.TRIANGLES, "c": ["ff0000", "0000ff"]}}, handle)
+        result, calls = self.go("swap", path, [], into=["workspace.X"])
+        self.assertTrue(result["isError"])
+        self.assertEqual(calls, [])
+
+    def test_preview_is_cleaned_up_after_an_error(self):
+        path = self.write({"A": self.TRIANGLES})
+        with mock.patch.object(jobs, "compare_pairs", side_effect=RuntimeError("no picture")):
+            calls = []
+            with mock.patch.object(pieces, "run_luau", lambda code, *_, **__: (calls.append(code), (True, "1", []))[1]), mock.patch.object(pieces, "send_string", lambda *_: "REF"):
+                with self.assertRaises(RuntimeError):
+                    pieces.preview({"file": path, "target": "workspace.Old"}, "one")
+        self.assertEqual(calls[-1], pieces.PREVIEW_END)
+
+
+class ItemTest(unittest.TestCase):
+    def test_line_says_what_went_wrong(self):
+        self.assertEqual(itemtest.words({"ok": False, "why": "too far"}, "chair", ["place"], []), "chair: NOT PLACED too far")
+        self.assertEqual(itemtest.words({"ok": True, "box": [0, 0, 0, 1, 2, 3]}, "chair", ["place"], ["DID NOT BREAK"]), "chair: placed 1.00 x 2.00 x 3.00, DID NOT BREAK")
+
+    def test_known_harmless_lines_are_hidden(self):
+        self.assertEqual(itemtest.quiet_errors("2 new\n[save] test store\nreal problem", ["test store"]), ["real problem"])
+
+    def test_needs_the_games_own_file(self):
+        with mock.patch.object(itemtest, "config", lambda: {"item_test": os.path.join(tempfile.mkdtemp(), "none.luau")}):
+            with self.assertRaises(RuntimeError):
+                itemtest.hooks()
 
 
 if __name__ == "__main__":

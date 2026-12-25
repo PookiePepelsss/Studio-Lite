@@ -42,7 +42,8 @@ You need Windows, Roblox Studio and Python 3.10 or newer.
 - **Code:** find it by topic, read only the lines that matter, undo any edit
 - **Checks:** every edit is checked for new mistakes, and the whole place before you publish
 - **Play tests:** play, click, take pictures and read errors in one call, on a throwaway save
-- **Models:** import, optimize, swap and compare old next to new
+- **Item tests:** place, sit, hold and break items in one call, with pictures
+- **Models:** preview next to the old one, upload, swap, import and optimize
 - **Skills:** the [Roblox Luau skills](https://github.com/PookiePepelsss/Roblox-Skills) are built in
 
 ## Good to know
