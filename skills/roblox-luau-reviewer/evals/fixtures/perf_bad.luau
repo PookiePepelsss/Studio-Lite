@@ -4,6 +4,6 @@ RunService.Heartbeat:Connect(function(dt)
 	label.Text = "n" .. #list
 end)
 while true do
-	wait(1)
+	wait()
 end
 table.remove(queue, 1)

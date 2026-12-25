@@ -2,7 +2,7 @@
 """Heuristic lead generator for roblox-luau-reviewer.
 
 Usage: python3 scan_luau.py PATH [PATH ...]   (files or folders; .lua/.luau)
-Prints one lead per line:  file:line  ID  [severity]  message
+Prints one lead per line:  file:line  ID  [severity]  message   (file:12,40 when it repeats in a file)
 These are LEADS. Read the code before reporting anything; absence of a lead is not proof of safety.
 """
 import re
@@ -107,8 +107,11 @@ def block_from(lines, start):
     depth, body = 0, []
     for j in range(start, len(lines)):
         code = re.sub(r"\"[^\"]*\"|'[^']*'", '""', lines[j])  # words like "end" inside text do not count
-        opens = len(re.findall(r"\bfunction\b", code)) + len(re.findall(r"\b(?:then|do|repeat)\b", code))
-        opens -= len(re.findall(r"\belseif\b", code))
+        before = lines[j - 1].rstrip() if j else ""
+        opens = len(re.findall(r"\b(?:function|do|repeat)\b", code)) + len(re.findall(r"\bif\b", code))
+        opens -= len(re.findall(r"(?:[=(,{+*/<>-]|\.\.|\b(?:return|and|or|not|in)\b)\s*if\b", code))  # a value, it has no end
+        if re.match(r"\s*if\b", code) and re.search(r"(?:[=(,{]|\.\.|\b(?:return|and|or))$", before):
+            opens -= 1
         closes = len(re.findall(r"\bend\b", code)) + len(re.findall(r"\buntil\b", code))
         depth += opens - closes
         if j > start:
@@ -116,6 +119,142 @@ def block_from(lines, start):
         if depth <= 0 and j > start:
             break
     return body
+
+
+# store:GetAsync(key) or pcall(store.GetAsync, store, key); the bare word in a list or an Enum is not a call.
+STORE_CALL = re.compile(r"([\w.]+(?:\([^()]*\))?):(Get|Set|Update)Async\s*\(|\b([\w.]+)\.(Get|Set|Update)Async\s*,\s*\3\s*,")
+
+
+def arguments_at(text: str, start: int) -> list:
+    """[(start, end)] of each argument from start up to the bracket that closes the call."""
+    depth, spans, begin = 0, [], start
+    for k in range(start, len(text)):
+        ch = text[k]
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            if depth == 0:
+                spans.append((begin, k))
+                break
+            depth -= 1
+        elif ch == "," and depth == 0:
+            spans.append((begin, k))
+            begin = k + 1
+    return spans
+
+
+def seconds(text: str, joined: str) -> float:
+    """What a wait's argument is worth: a number, a name set to a number in this file, or 0 when unknown."""
+    if re.fullmatch(r"\w+", text) and not text[0].isdigit():
+        values = set(re.findall(rf"\b{text}\s*(?::\s*number\s*)?=\s*([\d.]+)\s*$", joined, re.M))
+        text = values.pop() if len(values) == 1 else ""
+    return float(text) if re.fullmatch(r"\d+(?:\.\d+)?", text) else 0.0
+
+
+def store_calls(joined: str, unquoted: str) -> list:
+    """(line, Get/Set/Update, key text, value text) of every real DataStore call, line counted from 0."""
+    other = {"HttpService"}
+    for left in re.findall(r"^([^\n=]*)=[^\n]*(?:GetSortedMap|GetHashMap|GetQueue|HttpService)", unquoted, re.M):
+        other |= set(re.findall(r"\w+", left)) - {"local", "any"}
+    for name, source in re.findall(r"(\w+)\s*(?::[^=\n]+)?=(?!=)([^(\n]*)$", unquoted, re.M):  # presenceMap = ok and result or nil
+        if other & set(re.findall(r"\w+", source)):
+            other.add(name)
+    calls = []
+    for m in STORE_CALL.finditer(unquoted):
+        if (m.group(1) or m.group(3)).split(".")[-1] in other:
+            continue
+        spans = arguments_at(unquoted, m.end())
+        key = re.sub(r"\s+", "", joined[spans[0][0] : spans[0][1]]) if spans else ""
+        value = joined[spans[1][0] : spans[1][1]].strip() if len(spans) > 1 else ""
+        calls.append((unquoted[: m.start()].count("\n"), m.group(2) or m.group(4), key, value))
+    return calls
+
+
+def may_be_same_key(a: str, b: str) -> bool:
+    """Only different fixed text ("ban_" and "owner_") proves two keys differ; variable names prove nothing."""
+    fixed = [["".join(m) for m in re.findall(r"\"([^\"]*)\"|'([^']*)'|`([^`{]*)[^`]*`", key)] for key in (a, b)]
+    fixed = [[text for text in texts if text] for texts in fixed]
+    return not (all(fixed) and fixed[0] != fixed[1])
+
+
+NAMED = re.compile(r"function\s+(?:[\w.]+[.:])?(\w+)\s*\(|(\w+)\s*(?::[^=\n]+)?=\s*function")
+
+
+def functions_of(code: list, start: int = 0, stop: int = None) -> list:
+    """(first line, last line, name or None, its own lines) per function. A closure belongs to the function around it, a named
+    function inside another one stands alone, so a module built inside one big function is not seen as a single step."""
+    found, k, stop = [], start, len(code) if stop is None else stop
+    while k < stop:
+        if not re.search(r"\bfunction\b", code[k]):
+            k += 1
+            continue
+        body = block_from(code, k)
+        last = min(body[-1][0] if body else k, stop - 1)
+        name = NAMED.search(code[k])
+        own, m = {k}, k + 1
+        while m <= last:
+            if NAMED.search(code[m]):
+                inner = functions_of(code, m, last + 1)
+                first_inner = next(f for f in inner if f[0] == m)
+                found.append(first_inner)
+                found += [f for f in inner if m < f[0] <= first_inner[1]]
+                m = first_inner[1] + 1
+            else:
+                own.add(m)
+                m += 1
+        found.append((k, last, (name.group(1) or name.group(2)) if name else None, own))
+        k = last + 1
+    return found
+
+
+def written_on_leave(code: list, calls: list, outer: list) -> bool:
+    """True when leaving (or an autosave) reaches a DataStore write in this file, through any number of its functions."""
+    writes = {c[0] for c in calls if c[1] != "Get"}
+    named = {name: (first, last) for first, last, name, _ in outer if name}
+    todo, done = [], set()
+    for k, c in enumerate(code):
+        m = re.search(r"PlayerRemoving\s*:\s*Connect\s*\(\s*(\w+)", c)
+        if m and m.group(1) in named:
+            todo.append(m.group(1))
+        elif m:
+            body = block_from(code, k)
+            todo.append((k, body[-1][0] if body else k))
+    todo += [name for name in named if re.search(r"(?i)auto_?save", name)]
+    while todo:
+        item = todo.pop()
+        if item in done:
+            continue
+        done.add(item)
+        first, last = named[item] if isinstance(item, str) else item
+        if any(first <= line <= last for line in writes):
+            return True
+        text = "\n".join(code[first : last + 1])
+        todo += [name for name in named if re.search(rf"\b{name}\b", text)]
+    return False
+
+
+def read_then_written(code: list, calls: list, outer: list):
+    """Line of a SetAsync whose key was read earlier in the same outer function, directly or through a helper of this file."""
+    helpers = {"Get": {}, "Set": {}}
+    for _, _, name, own in outer:
+        for line, kind, key, _ in calls:
+            if name and kind in helpers and line in own:
+                helpers[kind].setdefault(name, []).append(key)
+    for first, _, name, own in outer:
+        found = [(line, kind, key) for line, kind, key, _ in calls if line in own]
+        for line in sorted(own - {first}):
+            for kind, named in helpers.items():
+                for helper, keys in named.items():
+                    m = re.search(rf"(?<![\w.:]){helper}\s*\(", code[line]) if helper != name else None
+                    if m:
+                        spans = arguments_at(code[line], m.end())
+                        # a helper that is handed the key: use what the caller gives it
+                        given = code[line][spans[0][0] : spans[0][1]] if spans else ""
+                        found += [(line, kind, key if re.search(r"[\"'`]", key) else given) for key in keys]
+        for line, kind, key in sorted(found):
+            if kind == "Set" and any(k2 == "Get" and l2 <= line and may_be_same_key(key, other) for l2, k2, other in found):
+                return line
+    return None
 
 
 def scan(path: Path):
@@ -182,16 +321,33 @@ def scan(path: Path):
     uses_ds = "DataStoreService" in joined or "GetDataStore" in joined
     memory_only = "MemoryStoreService" in joined and not uses_ds  # expiring caches, not saves
     ordered_only = "GetOrderedDataStore" in joined and "GetDataStore" not in joined  # a leaderboard copy
-    if memory_only:
-        pass
-    elif "GetAsync" in joined and "SetAsync" in joined:
-        add(first(r"SetAsync"), "DUP-01", "Critical", "GetAsync then SetAsync: concurrent servers overwrite each other")
-    elif re.search(r"\bSetAsync\s*\(", joined):
-        add(first(r"SetAsync"), "DUP-02", "High", "SetAsync: use UpdateAsync for read-modify-write")
-    if uses_ds and not ordered_only and "BindToClose" not in joined:
-        add(first(r"GetDataStore"), "DUP-03", "High", "DataStore code with no BindToClose save")
-    if uses_ds and not ordered_only and not re.search(r"JobId|ProfileStore|ProfileService|\block\b", joined, re.I):
-        add(first(r"GetDataStore"), "DUP-04", "High", "DataStore code with no session-lock hint (JobId/lock/ProfileStore)")
+    calls = [] if memory_only else store_calls(joined, unquoted)
+    gets, sets = ([c for c in calls if c[1] == kind] for kind in ("Get", "Set"))
+    writes = [c for c in calls if c[1] != "Get"]
+    # Player data held in memory and saved later needs a lock and a last save; a ban or a flag written at once does not.
+    outer = functions_of(code)
+    held = written_on_leave(code, calls, outer)
+    race = read_then_written(code, calls, outer)
+    fresh = re.compile(r"\{|true$|false$|[\d\"'`]|os\.time")
+    later = next((c for c in sets if not fresh.match(c[3]) and any(may_be_same_key(g[2], c[2]) for g in gets)), None)
+    if race is not None:
+        add(race + 1, "DUP-01", "Critical", "GetAsync then SetAsync on the same key: two calls or servers overwrite each other, use UpdateAsync")
+    elif later and held:
+        add(later[0] + 1, "DUP-01", "Critical", "loaded with GetAsync, saved on leave with SetAsync: another server's newer save is overwritten, use UpdateAsync")
+    elif later:
+        keeper = any(name and re.search(r"(?i)load|save|profile|data", name) and later[0] in own for _, _, name, own in outer)
+        add(later[0] + 1, "DUP-01", "High" if keeper else "Medium", "one function loads with GetAsync, another saves with SetAsync: if the saved value comes from the load, use UpdateAsync")
+    else:
+        for line, *_ in sets:
+            add(line + 1, "DUP-02", "Low", "SetAsync replaces the whole value: fine for a flag or a fresh record, use UpdateAsync if the old value matters")
+    if writes and not ordered_only:
+        locked = re.search(r"JobId|ProfileStore|ProfileService|\block\b", joined, re.I)
+        if held and "BindToClose" not in joined:
+            add(writes[0][0] + 1, "DUP-03", "High", "player data saved on leave with no BindToClose save")
+        if held and not locked:
+            add(writes[0][0] + 1, "DUP-04", "High", "player data with no session-lock hint (JobId/lock/ProfileStore)")
+        if not held and not sets and "BindToClose" not in joined and not locked:
+            add(writes[0][0] + 1, "DUP-04", "Low", "DataStore writes with no lock or BindToClose: fine when written at once, not for data kept in memory")
     if uses_ds and "UpdateAsync" in joined and re.search(r"[jJ]obId\s*[~=]=|[~=]=\s*(?:game\.)?[jJ]obId", joined) and "GenerateGUID" not in joined:
         add(first(r"[jJ]obId\s*[~=]=|[~=]=\s*(?:game\.)?[jJ]obId"), "DUP-11", "High", "session lock compared by JobId only: a same-server rejoin passes it and can load pre-save data")
     for i, c in enumerate(code, 1):
@@ -238,8 +394,10 @@ def scan(path: Path):
                         break
                 if seen:
                     break
-        if re.search(r"\bwhile\s+(?:true|task\.wait\s*\(\s*\))", c) and any(re.search(r"(?<![\w.:])(?:task\.)?wait\s*\(", x) for x in code[i : i + 4]):
-            add(i + 1, "PERF-02", "Medium", "loop with wait: if it polls for a state change, use a signal; a fixed-interval timer is fine")
+        if re.search(r"\bwhile\s+(?:true|task\.wait\s*\(\s*\))", c):
+            waits = [m.group(1).strip() for x in code[i : i + 4] for m in re.finditer(r"(?<![\w.:])(?:task\.)?wait\s*\(([^()]*)\)", x)]
+            if waits and not any(seconds(w, joined) >= 1 for w in waits):
+                add(i + 1, "PERF-02", "Medium", "loop with a short wait: if it polls for a state change, use a signal")
         if re.search(r"table\.insert\s*\([^,]+,\s*1\s*,|table\.remove\s*\([^,)]+,\s*1\s*\)", c):
             add(i + 1, "PERF-04", "Medium", "front insert/remove is O(n): use a head index or swap-remove")
         if re.search(r"(?:Heartbeat|RenderStepped|Stepped)\s*:\s*Connect", c):
@@ -271,8 +429,11 @@ def main(argv):
     leads = []
     for f in files:
         leads += scan(f)
+    same = {}
     for sev, file, line, rid, sname, msg in sorted(set(leads), key=lambda x: (x[0], x[1], x[2])):
-        print(f"{file}:{line}  {rid}  [{sname}]  {msg}")
+        same.setdefault((sev, file, rid, sname, msg), []).append(line)
+    for (_, file, rid, sname, msg), at in same.items():
+        print(f"{file}:{','.join(map(str, at))}  {rid}  [{sname}]  {msg}")
     print(f"-- {len(leads)} leads in {len(files)} files. Leads only: read the code before reporting.")
     return 0
 
