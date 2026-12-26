@@ -18,6 +18,9 @@ export type Assignment = {
 	team: number,
 }
 
+-- What the match server needs to seat everyone: user ids per team.
+export type Roster = { teams: { { number } } }
+
 export type Config = {
 	name: string, -- one queue per mode, e.g. "Ranked2v2"
 	rules: Matchmaker.Rules,
@@ -36,8 +39,10 @@ local function new(config: Config): MatchQueue
 	const entrySeconds = 90
 	const refreshSeconds = 30
 	const assignmentSeconds = 120
+	const rosterSeconds = 3600
 	local queue = MemoryStoreService:GetSortedMap(`Queue_{config.name}`)
 	local assignments = MemoryStoreService:GetHashMap(`Assigned_{config.name}`)
+	local rosters = MemoryStoreService:GetHashMap(`Roster_{config.name}`)
 	local waiting: { [string]: { entry: Matchmaker.Entry, refreshedAt: number } } = {}
 	-- Party id -> joinedAt of the entry already matched here. A slow refresh can put that entry back;
 	-- a later joinedAt means the party has queued again and may be matched.
@@ -120,6 +125,16 @@ local function new(config: Config): MatchQueue
 				return
 			end
 			local reservedServerId = HttpService:GenerateGUID(false)
+			local roster: Roster = { teams = {} }
+			for team, parties in match.teams do
+				local members: { number } = {}
+				for _, entry in parties do
+					table.move(entry.members, 1, #entry.members, #members + 1, members)
+				end
+				roster.teams[team] = members
+			end
+			-- First, so no player can arrive at a match that does not know its teams.
+			rosters:SetAsync(reservedServerId, roster, rosterSeconds)
 			for team, parties in match.teams do
 				for _, entry in parties do
 					justAssigned[entry.id] = { joinedAt = entry.joinedAt, at = now }
@@ -199,4 +214,26 @@ local function new(config: Config): MatchQueue
 	}
 end
 
-return table.freeze({ new = new })
+-- For the match place: who plays, and on which team. Yields. Nil when this is not a match server,
+-- the match is over an hour old, or MemoryStore is down: then form teams from who is here.
+-- A reserved server's PrivateServerId is the id the queue chose (Studio Team Test may differ).
+local function roster(queueName: string): Roster?
+	const attempts = 3
+	if game.PrivateServerId == "" or game.PrivateServerOwnerId ~= 0 then
+		return nil
+	end
+	for attempt = 1, attempts do
+		local ok, found = pcall(function(): any
+			return MemoryStoreService:GetHashMap(`Roster_{queueName}`):GetAsync(game.PrivateServerId)
+		end)
+		if ok then
+			return found
+		end
+		if attempt < attempts then
+			task.wait(attempt)
+		end
+	end
+	return nil
+end
+
+return table.freeze({ new = new, roster = roster })

@@ -116,6 +116,22 @@ describe("MatchQueue", function()
 		second.stop()
 	end)
 
+	it("tells the match server who plays on which team", function()
+		local first, second = servers()
+		first.join("a", { 1, 2 }, 1000)
+		second.join("b", { 3, 4 }, 1010)
+		MockRoblox.advance(15)
+		local place = MockRoblox.game :: any
+		expect(MatchQueue.roster(`Test{queueCount}`)).toBeNil() -- a public server
+		place.PrivateServerId = results.a.reservedServerId
+		local roster = MatchQueue.roster(`Test{queueCount}`) :: MatchQueue.Roster
+		expect(roster.teams[results.a.team]).toEqual({ 1, 2 })
+		expect(roster.teams[results.b.team]).toEqual({ 3, 4 })
+		place.PrivateServerId = ""
+		first.stop()
+		second.stop()
+	end)
+
 	it("does not match a party that left the queue", function()
 		local first, second = servers()
 		first.join("a", { 1, 2 }, 1000)

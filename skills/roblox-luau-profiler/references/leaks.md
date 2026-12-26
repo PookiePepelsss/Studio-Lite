@@ -10,3 +10,18 @@
    - Threads waiting forever (`WaitForChild` with no timeout, events that never fire).
    - Caches with no size limit.
 5. **Fix and repeat step 1.** Hand the fix to `roblox-luau-programming`; a regression test (join/leave 1000 fake players, tables back to starting size) goes to `roblox-luau-testing`.
+
+## Name the leaking instances
+
+```lua
+--!strict
+local Census = require(script.Parent.Census)
+
+local before = Census.take(workspace)
+task.wait(600) -- same player count, same phase of the round as the first count
+for _, growth in Census.compare(before, Census.take(workspace), 20) do
+	print(growth.group, growth.before, "->", growth.after) -- "Part in Workspace.Effects 5 -> 845"
+end
+```
+
+The group names the folder, and the folder names the script that fills it. If instance counts are flat and `LuaHeap` still rises, the leak is in tables or connections: use a LuauHeap snapshot.

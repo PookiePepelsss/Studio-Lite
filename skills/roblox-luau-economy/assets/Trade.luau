@@ -11,6 +11,8 @@ export type Offer = {
 	items: { string }, -- unique item ids given
 }
 
+export type Side = { wallet: Ledger.Wallet, offer: Offer }
+
 export type Trade = {
 	id: string,
 	players: { Player }, -- exactly two
@@ -181,12 +183,15 @@ end
 -- `revision` is the one shown on the accepting player's screen. Without it, swapping the offer a
 -- moment before the other player clicks makes them accept something they never saw.
 -- Returns "waiting", "committed", or a failure reason. The caller then persists (see trading.md).
+-- `settle` replaces the plain in-memory commit; pass TradeSave's `stage` for trades that must
+-- survive a server crash halfway through saving. It must not yield.
 local function accept(
 	trade: Trade,
 	player: Player,
 	revision: number,
 	wallets: { [Player]: Ledger.Wallet },
-	limits: Ledger.Limits
+	limits: Ledger.Limits,
+	settle: ((id: string, first: Side, second: Side) -> (boolean, string?))?
 ): string
 	if not isLive(trade) or trade.accepted[player] == nil then
 		return "trade not open"
@@ -214,14 +219,20 @@ local function accept(
 	for _, itemId in secondOffer.items do
 		toFirst[#toFirst + 1] = secondWallet.items[itemId]
 	end
-	local ok, reason = Ledger.applyPair(
-		firstWallet,
-		changeFor(firstOffer, secondOffer, toFirst),
-		secondWallet,
-		changeFor(secondOffer, firstOffer, toSecond),
-		trade.id,
-		limits
-	)
+	local firstChange = changeFor(firstOffer, secondOffer, toFirst)
+	local secondChange = changeFor(secondOffer, firstOffer, toSecond)
+	local ok, reason
+	if settle then
+		ok, reason = Ledger.validate(firstWallet, firstChange, limits)
+		if ok then
+			ok, reason = Ledger.validate(secondWallet, secondChange, limits)
+		end
+		if ok then
+			ok, reason = settle(trade.id, { wallet = firstWallet, offer = firstOffer }, { wallet = secondWallet, offer = secondOffer })
+		end
+	else
+		ok, reason = Ledger.applyPair(firstWallet, firstChange, secondWallet, secondChange, trade.id, limits)
+	end
 	if not ok then
 		cancel(trade)
 		return reason or "trade failed"

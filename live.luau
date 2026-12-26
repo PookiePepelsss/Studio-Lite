@@ -8,9 +8,11 @@ local store = (shared :: any).__sl or { seen = {}, on = {} }
 local function path(where: any): any
 	if typeof(where) == "Instance" then return where end
 	local at: any = game
+	local short: any = { RS = RS, SS = SS, SSS = SSS, SP = game:GetService("StarterPlayer"), workspace = workspace }
 	for name in string.gmatch(where, "[^%.]+") do
 		if name ~= "game" then
-			local nextOne = at:FindFirstChild(name) or (at == game and game:GetService(name))
+			local nextOne = if at == game then short[name] or game:FindFirstChild(name) or select(2, pcall(game.GetService, game, name)) else at:FindFirstChild(name)
+			if typeof(nextOne) ~= "Instance" then nextOne = nil end
 			if not nextOne then error(name .. " not found in " .. at:GetFullName(), 0) end
 			at = nextOne
 		end

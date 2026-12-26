@@ -126,7 +126,8 @@ def quiet_errors(text, ignore):
 
 def tool_item(arguments):
     started = time.time()
-    items = [arguments["items"]] if isinstance(arguments.get("items"), str) else list(arguments.get("items") or [])[:8]
+    items = [arguments["items"]] if isinstance(arguments.get("items"), str) else list(arguments.get("items") or [])
+    items, late = items[:8], items[8:]
     wanted = [step for step in STEPS if step in (arguments.get("do") or STEPS)]
     if not items or not wanted:
         return text_result(f"item needs items, and do from {', '.join(STEPS)}", True)
@@ -213,6 +214,8 @@ def tool_item(arguments):
     errors = quiet_errors(console, about.get("ignore") or [])
     lines = [words(row, item, wanted, more) for item, row, more in zip(items, rows, said)]
     lines.append((f"{len(errors)} console problems:\n" + "\n".join(errors)[:1500] if errors else "no errors") + f" ({time.time() - started:.0f} s)")
+    if late:
+        lines.append("NOT TESTED, 8 at a time: " + ", ".join(late))
     content = [{"type": "text", "text": "\n".join(lines)}]
     if cells:
         page = jobs.page_of(cells, min(4, len(cells)), 420)

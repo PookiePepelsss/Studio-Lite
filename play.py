@@ -183,8 +183,11 @@ class Session:
             if self.save:
                 flip(None, self.studio_id)
         if self.save and not problem:
-            users = self.server("local o = {} for _, p in Players:GetPlayers() do o[#o + 1] = p.UserId end return table.concat(o, ',')")
-            mark(self.save, [*marked()["users"], *(int(user) for user in users.split(",") if user)])
+            try:
+                users = self.server("local o = {} for _, p in Players:GetPlayers() do o[#o + 1] = p.UserId end return table.concat(o, ',')")
+                mark(self.save, [*marked()["users"], *(int(user) for user in users.split(",") if user)])
+            except Exception as error:  # Play would stay open: `with` only closes what it entered
+                problem = f"could not read who joined: {error}"
         if problem:
             self.end()
             raise RuntimeError(problem)

@@ -44,4 +44,4 @@ Verify these against the current Creator Docs ("Identify performance issues") wh
 | Leak hunting step by step | `references/leaks.md` |
 | Report format and handoff | `references/report-template.md` |
 
-Assets: `assets/FrameStats.luau` (frame-time percentiles and hitches for before/after runs), `assets/Probe.luau` (timing scopes, remote traffic counter, memory trend sampler).
+Assets: `assets/Census.luau` (counts instances by class and place, twice, and lists what grew: names the leak), `assets/FrameStats.luau` (frame-time percentiles and hitches for before/after runs), `assets/Probe.luau` (timing scopes, remote traffic counter, memory trend sampler).

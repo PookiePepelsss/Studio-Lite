@@ -145,12 +145,22 @@ local function lines(target, first, last)
 	return table.concat(out, "\n")
 end
 
+local function rootOf(target)
+	if target == nil then return game end
+	local root = path(target)
+	assert(root, "not found: " .. tostring(target))
+	return root
+end
+
 local function scripts(root)
-	local list = {}
-	for _, inst in (path(root) or game):GetDescendants() do
+	local list, from = {}, rootOf(root)
+	local all = from:GetDescendants()
+	if from:IsA("LuaSourceContainer") then table.insert(all, 1, from) end
+	for _, inst in all do
 		if inst:IsA("LuaSourceContainer") then
 			local full = inst:GetFullName()
-			if not (full:find("rbxts_include", 1, true) or full:find("ReplicatedStorage.Icon", 1, true) or full:find("Cmdr", 1, true)) then
+			local dotted = full .. "."
+			if not (full:find("rbxts_include", 1, true) or dotted:find("ReplicatedStorage.Icon.", 1, true) or dotted:find(".Cmdr.", 1, true)) then -- well-known libraries
 				list[#list + 1] = inst
 			end
 		end
@@ -181,6 +191,26 @@ local function grep(pattern, options)
 		end
 	end
 	return #out > 0 and table.concat(out, "\n") or "(no matches)"
+end
+
+local function hash(text)
+	local data = buffer.fromstring(text)
+	local size = buffer.len(data)
+	local h1, h2 = 5381, 52711
+	local i = 0
+	while i + 4 <= size do
+		local word = buffer.readu32(data, i)
+		h1 = (h1 * 33 + word) % 4294967291
+		h2 = (h2 * 31 + word) % 4294967279
+		i += 4
+	end
+	while i < size do
+		local byte = buffer.readu8(data, i)
+		h1 = (h1 * 33 + byte) % 4294967291
+		h2 = (h2 * 31 + byte) % 4294967279
+		i += 1
+	end
+	return ("%x%x%x"):format(size, h1, h2)
 end
 
 local function edit(target, replacements)
@@ -215,7 +245,7 @@ local function edit(target, replacements)
 	local id = HttpService:GenerateGUID(false)
 	_G.__slUndo = _G.__slUndo or {}
 	_G.__slUndo[id] = { inst = inst, path = inst:GetFullName(), old = original }
-	__slEdits[#__slEdits + 1] = { id = id, path = inst:GetFullName(), before = #original, after = #source }
+	__slEdits[#__slEdits + 1] = { id = id, path = inst:GetFullName(), before = #original, after = #source, hash = hash(inst.Source) }
 	return inst.Name .. ": " .. #replacements .. " edit(s) applied"
 end
 
@@ -282,29 +312,9 @@ local function j(value)
 	return ok and text or tostring(value)
 end
 
-local function hash(text)
-	local data = buffer.fromstring(text)
-	local size = buffer.len(data)
-	local h1, h2 = 5381, 52711
-	local i = 0
-	while i + 4 <= size do
-		local word = buffer.readu32(data, i)
-		h1 = (h1 * 33 + word) % 4294967291
-		h2 = (h2 * 31 + word) % 4294967279
-		i += 4
-	end
-	while i < size do
-		local byte = buffer.readu8(data, i)
-		h1 = (h1 * 33 + byte) % 4294967291
-		h2 = (h2 * 31 + byte) % 4294967279
-		i += 1
-	end
-	return ("%x%x%x"):format(size, h1, h2)
-end
-
 local function count(target, className)
 	local n = 0
-	for _, d in (path(target) or game):GetDescendants() do
+	for _, d in rootOf(target):GetDescendants() do
 		if not className or d:IsA(className) then n += 1 end
 	end
 	return n

@@ -21,12 +21,13 @@ local DEPRECATED = {
 	{ ":Remove%(%)", "Remove() -> Destroy()" },
 }
 
-local targets = {}
+local targets, missing = {}, {}
 if options.paths and #options.paths > 0 then
 	for _, p in options.paths do
 		local inst = path(p)
 		if inst and inst:IsA("LuaSourceContainer") then targets[#targets + 1] = inst
-		elseif inst then for _, d in inst:GetDescendants() do if d:IsA("LuaSourceContainer") then targets[#targets + 1] = d end end end
+		elseif inst then for _, d in inst:GetDescendants() do if d:IsA("LuaSourceContainer") then targets[#targets + 1] = d end end
+		else missing[#missing + 1] = p end
 	end
 else
 	targets = scripts(options.root)
@@ -42,6 +43,8 @@ local problems, checked = {}, 0
 local function add(inst, line, text)
 	problems[#problems + 1] = inst:GetFullName() .. (line and (":" .. line) or "") .. "  " .. text
 end
+
+for _, p in missing do problems[#problems + 1] = p .. "  NOT FOUND, not checked" end
 
 for _, inst in targets do
 	local ok, source = pcall(function() return inst.Source end)

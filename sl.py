@@ -8,11 +8,11 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault("STUDIO_LITE_QUIET", "1")
-for stream in (sys.stdout, sys.stderr):
-    if hasattr(stream, "reconfigure"):
-        stream.reconfigure(encoding="utf-8", errors="replace")
 
 import core  # noqa: E402
+
+core.utf8(sys.stdin, sys.stdout, sys.stderr)
+
 import extras  # noqa: E402
 import features  # noqa: E402
 import server  # noqa: E402
@@ -38,7 +38,8 @@ def save(result, file=None):
         if part["type"] == "text":
             print(part["text"])
         elif file:
-            open(file, "wb").write(base64.b64decode(part["data"]))
+            with open(file, "wb") as handle:
+                handle.write(base64.b64decode(part["data"]))
     return not result.get("isError")
 
 
@@ -50,5 +51,7 @@ if __name__ == "__main__":
     if name == "read" and len(words) > 1 and not words[1].startswith("{"):
         words = [name, json.dumps({"items": words[1:]})]
     given = words[1] if len(words) > 1 else "{}" if name != "run" else sys.stdin.read()
+    if name not in server.HANDLERS:
+        sys.exit(f"unknown tool {name}; there are: {', '.join(sorted(server.HANDLERS))}")
     arguments = {"code": given} if name == "run" and not given.lstrip().startswith("{\"") else json.loads(given)
     sys.exit(0 if save(server.HANDLERS[name](arguments), picture) else 1)

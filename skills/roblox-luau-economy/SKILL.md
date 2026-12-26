@@ -33,6 +33,7 @@ Most dupes are design bugs: two sources of truth, a balance change split across 
 - Trades lock items in escrow and re-validate at commit; gifts save the giver first.
 - Selling, dropping, equipping, and crafting refuse items where `Trade.isLocked(id)`.
 - `PlayerRemoving` cancels `Trade.forPlayer(player)`; trade remotes look the trade up from the sender and never take a trade id.
+- Once-ever grants (codes, starter packs) set `once = true`; wallets with `pendingTrades` are resolved on load.
 - Receipts and codes are idempotent by id; daily rewards write the claim before granting.
 - Server-side tables for every price, reward, and recipe.
 
@@ -45,4 +46,4 @@ Most dupes are design bugs: two sources of truth, a balance change split across 
 | Shops, developer products, codes, daily rewards | `references/purchases.md` |
 | Invariants, audit logs, dupe detection and rollback | `references/auditing.md` |
 
-Assets: `assets/Ledger.luau`, `assets/Trade.luau`.
+Assets: `Ledger.luau` (every change), `Trade.luau` (offers and accepts), `TradeSave.luau` (crash-safe saving of valuable trades), `Rewards.luau` (daily streaks, codes).

@@ -31,7 +31,7 @@ def record(edits, studio_id=None):
         if old is not None:
             with open(file, "w", encoding="utf-8", newline="") as handle:
                 handle.write(old)
-        entry = {"id": edit["id"], "time": time.strftime("%Y-%m-%d %H:%M:%S"), "path": edit["path"], "before": edit["before"], "after": edit["after"], "file": file if old is not None else None, "place": place, "undone": False}
+        entry = {"id": edit["id"], "time": time.strftime("%Y-%m-%d %H:%M:%S"), "path": edit["path"], "before": edit["before"], "after": edit["after"], "hash": edit.get("hash"), "file": file if old is not None else None, "place": place, "undone": False}
         with lock:
             session.append(entry)
             with open(index, "a", encoding="utf-8") as handle:
@@ -45,7 +45,9 @@ def load_entries(place):
         return []
     entries = {}
     order = []
-    for line in open(index, encoding="utf-8"):
+    with open(index, encoding="utf-8") as handle:
+        rows = handle.readlines()
+    for line in rows:
         try:
             entry = json.loads(line)
         except ValueError:
@@ -94,8 +96,10 @@ def tool_undo(arguments):
         if later and not arguments.get("force"):
             out.append(f"skipped {entry['path']}: {len(later)} later edit(s) to it would be lost; undo those first or pass force=true")
             continue
+        guard = "" if arguments.get("force") or not entry.get("hash") else (
+            f"do local s = path({json.dumps(entry['path'])}) if s and hash(s.Source) ~= {json.dumps(entry['hash'])} then return 'changed since that edit, by hand or by someone else; force=true throws those changes away' end end\n")
         restored = run_luau(
-            f"""local u = _G.__slUndo and _G.__slUndo[{json.dumps(entry['id'])}]
+            f"""{guard}local u = _G.__slUndo and _G.__slUndo[{json.dumps(entry['id'])}]
 if not u then return "missing" end
 local inst = u.inst
 if not inst or not inst.Parent then inst = path(u.path) end
@@ -106,10 +110,11 @@ return "ok\"""",
         )
         status = restored[1].strip()
         if status == "missing" and entry.get("file") and os.path.exists(entry["file"]):
-            old = open(entry["file"], encoding="utf-8", newline="").read()
+            with open(entry["file"], encoding="utf-8", newline="") as handle:
+                old = handle.read()
             value = send_string(f"undo_{entry['id']}", old, studio_id) if len(old) > 50000 else long_string(old)
             restored = run_luau(
-                f"""local inst = path({json.dumps(entry['path'])})
+                f"""{guard}local inst = path({json.dumps(entry['path'])})
 if not inst then return "script gone" end
 local text = {value}
 ScriptEditorService:UpdateSourceAsync(inst, function() return text end)

@@ -26,5 +26,6 @@ if python3 scripts/scan_luau.py evals/fixtures/store_switch.luau | grep -qE "Cri
 if python3 scripts/scan_luau.py evals/fixtures/comments.luau | grep -v '^--' | grep -q .; then echo "comments.luau produced leads"; status=1; fi
 if python3 scripts/scan_luau.py evals/fixtures/pickup_ok.luau | grep -q DUP-10; then echo "pickup_ok false DUP-10"; status=1; fi
 if python3 scripts/scan_luau.py evals/fixtures/clean.luau | grep -v '^--' | grep -q .; then echo "clean.luau produced leads"; status=1; fi
+python3 scripts/benchmark.py || status=1
 [ $status -eq 0 ] && echo "selftest ok"
 exit $status

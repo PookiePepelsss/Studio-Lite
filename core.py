@@ -17,6 +17,7 @@ CALL_TIMEOUT = 300
 RECONNECT_WAIT = 30
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 NOT_CONNECTED = re.compile(r"not connected|no roblox studio|studio_id|no studio|not found.*studio|disconnected", re.I)
+SCRIPT_ERROR = re.compile(r"AssistantCommand|sabuiltin_|\[string \"")  # the caller's own code failed: never run it a second time
 META_START = "<<SLMETA>>"
 META_END = "<<SLEND>>"
 HEADER = "local __slPack = table.pack(xpcall(function()"
@@ -52,11 +53,34 @@ def config():
         with open(path, "w", encoding="utf-8") as handle:
             json.dump(defaults, handle, indent=2)
         return defaults
-    try:
-        loaded = json.load(open(path, encoding="utf-8"))
-    except ValueError:
-        return defaults
+    with open(path, encoding="utf-8-sig") as handle:  # Notepad and PowerShell put a mark at the start
+        try:
+            loaded = json.load(handle)
+        except ValueError as error:
+            raise RuntimeError(f"{path} is not valid JSON: {error}") from None
     return {**defaults, **loaded}
+
+
+def write_json(path, data):
+    """Replaces the file in one go, so nobody ever reads half of it, also when this program is killed."""
+    temp = f"{path}.{os.getpid()}-{threading.get_ident()}.tmp"
+    with open(temp, "w", encoding="utf-8") as handle:
+        json.dump(data, handle)
+    for wait in (0.02, 0.05, 0.1, 0.2, 0.5, None):
+        try:
+            return os.replace(temp, path)
+        except PermissionError:  # Windows: someone is reading it right now
+            if wait is None:
+                os.remove(temp)
+                raise
+            time.sleep(wait)
+
+
+def utf8(*streams):
+    """Windows reads and writes pipes in its old code page, which garbles or breaks on letters like é and emoji."""
+    for stream in streams:
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
 
 
 def find_studio_mcp():
@@ -146,7 +170,7 @@ def renumber(text, lead=0):
     return re.sub(r"Script 'AssistantCommand', Line (\d+)|AssistantCommand:(\d+)|\[string \"[^\"]*\"\]:(\d+)", shift, text)
 
 
-NOISE = re.compile(r"-?\d+\.\d{5,}(?:[eE][-+]?\d+)?(?![\w.])|-?\d+(?:\.\d+)?e-\d+(?![\w.])")
+NOISE = re.compile(r"(?<![\w.-])(?:-?\d+\.\d{5,}(?:[eE][-+]?\d+)?|-?\d+(?:\.\d+)?e-\d+)(?![\w.-])")  # not inside ids like ab-48e-9300-cd
 
 
 def short_number(match):
@@ -214,6 +238,7 @@ class Studio:
             threading.Thread(target=self._read, args=(self.proc,), daemon=True).start()
             reply = self._request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "studio-lite", "version": "2.0"}}, 60)
             if "error" in reply:
+                self.proc.kill()  # or the next call would take it for a working one
                 raise RuntimeError(f"StudioMCP initialize failed: {reply['error']}")
             self._notify("notifications/initialized")
             if not os.environ.get("STUDIO_LITE_QUIET"):
@@ -225,9 +250,15 @@ class Studio:
                 message = json.loads(line)
             except ValueError:
                 continue
+            if not isinstance(message, dict) or "method" in message:
+                continue
             waiter = self.pending.get(message.get("id"))
             if waiter:
                 waiter["reply"] = message
+                waiter["event"].set()
+        for waiter in list(self.pending.values()):  # it closed: nobody will answer these any more
+            if waiter["proc"] is proc and not waiter["event"].is_set():
+                waiter["reply"] = {"error": {"message": "StudioMCP closed during the call; it may have run already, look before repeating it"}}
                 waiter["event"].set()
 
     def _notify(self, method, params=None):
@@ -242,14 +273,14 @@ class Studio:
         with self.lock:
             self.next_id += 1
             msg_id = self.next_id
-            waiter = {"event": threading.Event(), "reply": None}
+            waiter = {"event": threading.Event(), "reply": None, "proc": self.proc}
             self.pending[msg_id] = waiter
             try:
                 self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": msg_id, "method": method, "params": params}) + "\n")
                 self.proc.stdin.flush()
             except OSError as error:
                 self.pending.pop(msg_id, None)
-                return {"error": {"message": f"StudioMCP pipe closed: {error}"}}
+                return {"error": {"message": f"StudioMCP pipe closed: {error}"}, "unsent": True}
         try:
             if not waiter["event"].wait(timeout):
                 return {"error": {"message": f"StudioMCP did not answer {method} within {timeout}s"}}
@@ -261,7 +292,12 @@ class Studio:
         self.start()
         reply = self._request("tools/call", {"name": name, "arguments": arguments}, timeout)
         if "error" in reply:
-            if not self.alive():
+            if reply.get("unsent"):
+                try:
+                    self.proc.wait(5)
+                except subprocess.TimeoutExpired:
+                    self.proc.kill()
+                    self.proc.wait(5)
                 self.start()
                 reply = self._request("tools/call", {"name": name, "arguments": arguments}, timeout)
             if "error" in reply:
@@ -307,7 +343,8 @@ class Studio:
         if name != "list_roblox_studios":
             args["studio_id"] = self.pick(explicit)
         result = self.raw_call(name, args, timeout)
-        if result.get("isError") and not explicit and name != "list_roblox_studios" and NOT_CONNECTED.search(text_of(result)):
+        lost = result.get("isError") and NOT_CONNECTED.search(text_of(result)) and not SCRIPT_ERROR.search(text_of(result))
+        if lost and not explicit and name != "list_roblox_studios":
             args["studio_id"] = self.pick(refresh=True)
             result = self.raw_call(name, args, timeout)
         return result

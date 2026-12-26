@@ -50,7 +50,7 @@ return queueSolo
 ```
 
 - `rating` and the member list come from server data, never from the client.
-- The match place decides teams itself: store them in a hash map under the reserved server id, or recompute them. A match can start short when someone leaves at the last second; have the match place wait about 30 s and then cancel or fill with bots.
+- In the match place, `MatchQueue.roster("Ranked2v2")` returns the user ids per team (`roster.teams[1]`), or nil when it is not a match server. Studio Team Test can give the server a different id, so test this part live. A match can start short when someone leaves at the last second; have the match place wait about 30 s and then cancel or fill with bots.
 - One sorted map handles a few thousand waiting players. Beyond that, split by region or rating band into several queue names.
 
 ## Shape

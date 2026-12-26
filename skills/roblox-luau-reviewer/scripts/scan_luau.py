@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Heuristic lead generator for roblox-luau-reviewer.
 
-Usage: python3 scan_luau.py PATH [PATH ...]   (files or folders; .lua/.luau)
+Usage: python3 scan_luau.py PATH [PATH ...]         (files or folders; .lua/.luau)
+       python3 scan_luau.py --map PATH [PATH ...]   every remote and store, and who uses them
+Scan the whole project at once: handlers are followed into the modules they live in.
 Prints one lead per line:  file:line  ID  [severity]  message   (file:12,40 when it repeats in a file)
 These are LEADS. Read the code before reporting anything; absence of a lead is not proof of safety.
 """
@@ -257,7 +259,141 @@ def read_then_written(code: list, calls: list, outer: list):
     return None
 
 
-def scan(path: Path):
+PARAMS = re.compile(r"function\s*([\w.:]*)\s*\(([^)]*)\)")
+
+
+def remote_methods(sources) -> set:
+    """Method names connected to a remote as Module.method: their bodies may be in another file."""
+    return {name for source in sources for name in re.findall(rf"{REMOTE}\s*\w+[.:](\w+)", source)}
+
+
+def handlers(code: list, entry_points: set, methods: set) -> list:
+    """(line index, client-supplied parameter names, body lines) for every function a client can call."""
+    found = []
+    for i, line in enumerate(code):
+        for m in PARAMS.finditer(line):
+            name = m.group(1)
+            if name:
+                exposed = name in entry_points if re.fullmatch(r"\w+", name) else re.split(r"[.:]", name)[-1] in methods
+            else:
+                before = line[: m.start()]
+                alias = re.search(r"([\w.]+)\s*=\s*$", before)
+                exposed = re.search(rf"{REMOTE}\s*$", before) is not None or (alias is not None and "." in alias.group(1) and alias.group(1).split(".")[-1] in methods)
+            if exposed:
+                names = [p.split(":")[0].strip() for p in m.group(2).split(",")]
+                # Module:method(player, x) and Module.method(player, x) both get the player first.
+                found.append((i, [n for n in names[1:] if re.fullmatch(r"\w+", n)], block_from(code, i)))
+    return found
+
+
+CHECKER = r"(?i:valid|check|sanit|clamp|integer|positive|inrange|isfinite|is\w*number|assert)"
+
+
+def has_lower_bound(text: str, p: str) -> bool:
+    """True when the value is kept from being negative (or goes through something named like a check)."""
+    return re.search(
+        rf"\b{p}\s*<=?\s*(?:0|1|\w*[mM]in\w*)\b|\b{p}\s*>=?\s*(?:0|1|\w*[mM]in\w*)\b|\b(?:0|1)\s*<=?\s*{p}\b|\b(?:0|1)\s*>=?\s*{p}\b"
+        rf"|math\.(?:clamp|abs|max)\s*\(\s*{p}\b|\b\w*{CHECKER}\w*\s*\([^)]*\b{p}\b",
+        text,
+    ) is not None
+
+
+def client_value_leads(code: list, entry_points: set, methods: set) -> list:
+    """Follow each value the client sent through its handler. Yields (line number, id, severity, message)."""
+    out = []
+    for start, params, body in handlers(code, entry_points, methods):
+        text = "\n".join(c for _, c in body)
+
+        def at(pattern):
+            return next((j + 1 for j, c in body if re.search(pattern, c)), None)
+
+        for param in params:
+            # `local amount = tonumber(raw)` carries the client's value under a new name.
+            names = [param] + re.findall(rf"local\s+(\w+)(?:\s*:\s*[\w?]+)?\s*=\s*(?:tonumber\s*\(\s*)?(?:math\.(?:floor|round)\s*\(\s*)?{param}\b(?!\s*[.:\[])", text)
+            for p in dict.fromkeys(names):
+                math_line = at(rf"[-+*]=.*(?<![\w.]){p}\b(?!\s*[.:\[(])|=[^=].*[-+*/]\s*{p}\b(?!\s*[.:\[(])|=[^=].*(?<![\w.]){p}\s*[-+*/]")
+                if math_line and not any(has_lower_bound(text, n) for n in names):
+                    out.append((math_line, "SEC-12", "High", f"client number '{p}' changes state with no lower bound: a negative, fractional, or NaN value passes a typeof check"))
+                touched = at(rf"\b{p}\s*:\s*(?:Destroy|ClearAllChildren|BreakJoints|SetNetworkOwner|PivotTo|SetAttribute)\s*\(|^\s*{p}(?:\.\w+)+\s*[-+]?=[^=]|\b{p}\.Humanoid\s*:\s*TakeDamage")
+                if touched and not re.search(rf"\b{p}\s*:\s*(?:IsDescendantOf|HasTag|GetAttribute)|IsAncestorOf\s*\(\s*{p}|HasTag\s*\([^)]*\b{p}\b|\.Magnitude|GetPlayerFromCharacter\s*\(\s*{p}|\w*{CHECKER}\w*\s*\([^)]*\b{p}\b", text):
+                    out.append((touched, "SEC-13", "High", f"client-chosen instance '{p}' is changed with no check of what or where it is: any part or player can be targeted"))
+                picked = at(rf"(?:FindFirstChild\w*|WaitForChild)\s*\(\s*{p}\b|\[\s*{p}\s*\]")
+                if picked and re.search(r":Clone\s*\(", text) and not re.search(r"(?i)own|inventory|price|cost|unlock|allow(?:ed|list)|shop|purchas", text):
+                    out.append((picked, "SEC-14", "High", f"client-chosen name '{p}' decides what is cloned, with no ownership or price check: any item can be taken"))
+                shown = at(rf"FireAllClients\s*\([^)]*(?<![\w.]){p}\b|\.Text\s*=\s*{p}\b")
+                is_text = re.search(rf"type(?:of)?\s*\(\s*{p}\s*\)\s*[~=]=\s*[\"']string|#\s*{p}\b", text) or re.fullmatch(r"(?i)\w*(?:text|message|msg|title|caption|bio)\w*", p)
+                if shown and is_text and "FilterStringAsync" not in text:
+                    out.append((shown, "SEC-15", "High", f"client text '{p}' is shown to others without TextService filtering"))
+                sent = at(rf"(?:RequestAsync|GetAsync|PostAsync|Url\s*=).*(?<![\w.]){p}\b")
+                if sent and re.search(r"HttpService|RequestAsync|PostAsync|Url\s*=", text):
+                    out.append((sent, "SEC-17", "High", f"client value '{p}' reaches an HTTP request: the client chooses where or what the server sends"))
+    for i, c in enumerate(code):
+        prompt = re.search(r"PromptProductPurchaseFinished\s*:\s*Connect\s*\(\s*(\w+)", c)
+        if prompt:
+            opened = next((k for k, l in enumerate(code) if re.search(rf"function\s+{prompt.group(1)}\s*\(", l)), i)
+            changed = next((j + 1 for j, bc in block_from(code, opened) if re.search(r"[-+]=|\.Value\s*=", bc) or GRANT_NAMES.search(bc)), None)
+            if changed:
+                out.append((changed, "SEC-18", "High", "grants inside PromptProductPurchaseFinished: a client can fire it without paying; grant in ProcessReceipt"))
+    named = r"table\.find\s*\([^,]+,\s*\w+\.Name\s*\)|(?i:admin|owner|mods?|staff|whitelist|banned)\w*\s*\[\s*\w+\.Name\s*\]|\b(?:player|plr|speaker|sender)\w*\.Name\s*[~=]=\s*(?:[\"']|\w*(?i:admin|owner|mod|staff))"
+    if re.search(r"(?i)admin|owner|moderator|staff|whitelist|banned", "\n".join(code)):
+        for i, c in enumerate(code, 1):
+            if re.search(named, c):
+                out.append((i, "SEC-16", "Medium", "permission decided by player.Name: names change hands; compare UserId or a group rank"))
+                break
+    return out
+
+
+def project_map(files) -> str:
+    """Every remote with who handles and who fires it, then every store: the first page of a review."""
+    remotes, stores = {}, {}
+
+    def note(name, role, where):
+        remotes.setdefault(name, {}).setdefault(role, []).append(where)
+
+    for path in files:
+        code = without_comments(path.read_text(encoding="utf-8", errors="replace")).splitlines()
+        aliases = {}
+        for i, line in enumerate(code, 1):
+            m = re.search(r"local\s+(\w+)(?:\s*:\s*\w+)?\s*=\s*(.*(?:WaitForChild|FindFirstChild|Remotes?|Events?|ReplicatedStorage|Net\.remote).*)$", line)
+            if m:
+                last = re.findall(r"[\"'](\w+)[\"']|\.(\w+)", m.group(2))
+                if last:
+                    aliases[m.group(1)] = next(part for part in last[-1] if part)
+            where = f"{path}:{i}"
+
+            def named(expression):
+                last = re.findall(r"[\"'](\w+)[\"']|(\w+)", expression)
+                name = next(part for part in last[-1] if part) if last else expression
+                return aliases.get(name, name)
+
+            owner = r"((?:\w+(?:\([^()]*\))?[.:])*\w+(?:\([^()]*\))?)"
+            for m in re.finditer(owner + r"\s*\.\s*(OnServerEvent|OnServerInvoke)\b", line):
+                note(named(m.group(1)), "server handles", where)
+            for m in re.finditer(owner + r"\s*:\s*(?:FireServer|InvokeServer)\s*\(", line):
+                note(named(m.group(1)), "client sends", where)
+            for m in re.finditer(owner + r"\s*:\s*(?:FireClient|FireAllClients)\s*\(", line):
+                note(named(m.group(1)), "server sends", where)
+            for m in re.finditer(r"\bNet\.on\(\s*[\"'](\w+)", line):
+                note(m.group(1), "server handles", where + " (registry)")
+            for m in re.finditer(r"\bname\s*=\s*[\"'](\w+)[\"'].*\bvalidate\s*=", line):
+                note(m.group(1), "declared", where + " (registry)")
+            for m in re.finditer(r"Get(?:Ordered)?DataStore\s*\(\s*([\"'][^\"']+[\"']|\w+)|Get(?:HashMap|SortedMap|Queue)\s*\(\s*([\"'][^\"']+[\"']|\w+)", line):
+                stores.setdefault((m.group(1) or m.group(2)).strip("\"'"), []).append(where)
+    lines = [f"Remotes ({len(remotes)}):"]
+    for name, roles in sorted(remotes.items()):
+        remark = ""
+        if "client sends" in roles and "server handles" not in roles:
+            remark = "   <- no server handler found in these files"
+        elif "server handles" in roles and "client sends" not in roles:
+            remark = "   <- no client sends it here: unused, or called from a file not scanned. Exploiters can still call it"
+        lines.append(f"  {name}{remark}")
+        lines += [f"    {role}: {', '.join(places)}" for role, places in roles.items()]
+    lines.append(f"Stores ({len(stores)}):")
+    lines += [f"  {name}: {', '.join(places)}" for name, places in sorted(stores.items())]
+    return "\n".join(lines)
+
+
+def scan(path: Path, methods: set = frozenset()):
     src = path.read_text(encoding="utf-8", errors="replace")
     lines = src.splitlines()
     joined = without_comments(src)
@@ -288,8 +424,10 @@ def scan(path: Path):
         add(first(r":InvokeClient"), "SEC-02", "High", "InvokeClient: a malicious client can hang the server thread")
     if has_remote and handlers_take_payload(joined) and not re.search(r"\b(?:typeof|type)\s*\(|\bvalidate\w*\s*\(|\bSchema\.", joined):
         add(first(REMOTE), "SEC-03", "High", "remote handler with no typeof/type validation")
-    if has_remote and handlers_take_payload(joined) and not re.search(r"(?i)rate|limit|cooldown|debounce|tryConsume|lastFire|throttle|burst|perSecond", joined):
-        add(first(REMOTE), "SEC-09", "Medium", "remote handler with no visible rate limit or cooldown")
+    if has_remote and handlers_take_payload(joined) and not re.search(r"(?i)rate|limit|cooldown|debounce|tryConsume|lastFire|throttle|burst|perSecond|os\.clock\(\)\s*-", joined):
+        bodies = "\n".join(c for _, _, body in handlers(code, entry_points, methods) for _, c in body)
+        costly = not bodies or re.search(r"[-+]=|:Fire|Async\s*\(|:Clone\s*\(|Instance\.new|:Destroy|Raycast|InBox|InRadius|TakeDamage|:Get\w+s\s*\(|\bwait\s*\(|\w+\.\w+\s*\(", bodies)
+        add(first(REMOTE), "SEC-09", "Medium" if costly else "Low", "remote handler with no visible rate limit or cooldown")
     if re.search(r"\brequire\s*\(\s*\d{5,}\s*\)", joined):
         add(first(r"\brequire\s*\(\s*\d{5,}"), "SEC-10", "Critical", "require by asset id: runs code its owner can change at any time; the usual free-model backdoor")
     for i, c in enumerate(code, 1):
@@ -308,6 +446,9 @@ def scan(path: Path):
         add(first(r"GetAttribute\s*\("), "SEC-08", "Low", "Attribute read in a remote-handling file: confirm the instance is server-owned")
     if re.search(r"GetJoinData|TeleportData", joined):
         add(first(r"GetJoinData|TeleportData"), "DUP-09", "Medium", "join/teleport data: client-forgeable, never grant from it")
+
+    for line, rule, severity, message in client_value_leads(code, entry_points, methods):
+        add(line, rule, severity, message)
 
     closing = set()
     for i, c in enumerate(code):
@@ -417,7 +558,14 @@ def scan(path: Path):
     return leads
 
 
+def scan_all(files) -> list:
+    methods = remote_methods(without_comments(f.read_text(encoding="utf-8", errors="replace")) for f in files)
+    return [lead for f in files for lead in scan(f, methods)]
+
+
 def main(argv):
+    show_map = "--map" in argv
+    argv = [arg for arg in argv if arg != "--map"]
     files = []
     for arg in argv:
         p = Path(arg)
@@ -426,9 +574,10 @@ def main(argv):
     if not files:
         print("no .lua/.luau files found")
         return 2
-    leads = []
-    for f in files:
-        leads += scan(f)
+    if show_map:
+        print(project_map(files))
+        return 0
+    leads = scan_all(files)
     same = {}
     for sev, file, line, rid, sname, msg in sorted(set(leads), key=lambda x: (x[0], x[1], x[2])):
         same.setdefault((sev, file, rid, sname, msg), []).append(line)

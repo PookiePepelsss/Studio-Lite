@@ -58,7 +58,7 @@ Roblox now offers a server-authoritative mode (`Workspace.AuthorityMode = Server
 |---|---|
 | Registry, schemas, handler wiring, client side | `references/registry.md` |
 | Buffers, quantization, delta encoding | `references/serialization.md` |
-| Prediction, reconciliation, lag compensation limits | `references/prediction.md` |
+| Prediction, reconciliation, smooth motion, lag compensation limits | `references/prediction.md` |
 | Choosing a library vs this registry | `references/libraries.md` |
 
-Assets to copy: `assets/Schema.luau`, `assets/Net.luau`, `assets/Replicator.luau`, `assets/Packer.luau`.
+Assets to copy: `assets/Schema.luau`, `assets/Net.luau`, `assets/Replicator.luau`, `assets/Packer.luau`, `assets/Predictor.luau` (instant actions, corrected by the server), `assets/Interpolator.luau` (smooth motion from unreliable updates).

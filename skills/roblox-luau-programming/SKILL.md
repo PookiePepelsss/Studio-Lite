@@ -61,7 +61,7 @@ Full rules, worked module, receipts, migrations: `references/datastore-and-savin
 - Never call `RemoteFunction:InvokeClient` (a malicious client can hang the server). Prefer events.
 - Never `loadstring`. Never read executable code or authoritative values from places the client can edit (ReplicatedStorage values, Attributes, Tool properties).
 - Server-only logic and secrets live in ServerScriptService or ServerStorage, never ReplicatedStorage or StarterPlayer.
-- Count violations per player and kick at a threshold. Never ban automatically on a single event.
+- Score violations per player with points that fade over time, and kick at a threshold. Never ban automatically on a single event.
 - State assumptions plainly: no client-side check is a security measure, and these rules reduce exploits but cannot guarantee there are none.
 
 Templates (validation, rate limiter, violations, sanity checks): `references/anti-exploit.md`.
@@ -111,7 +111,7 @@ When fixing review or test findings: fix in ID order, keep each fix minimal, lis
 
 ## Ready modules
 
-Copy these instead of writing them again; they are type-checked and tested in CI, including full join, save, and shutdown runs on a fake server: `assets/SessionStore.luau` and `PlayerData.luau` (saving), `Cleaner.luau`, `Cooldowns.luau`, `StateMachine.luau`, `Hitbox.luau`. How they combine into combat, rounds, NPCs, and UI: `references/gameplay-systems.md`.
+Copy these instead of writing them again; they are type-checked and tested in CI, including full join, save, and shutdown runs on a fake server: `assets/SessionStore.luau` and `PlayerData.luau` (saving), `Cleaner.luau`, `Cooldowns.luau`, `StateMachine.luau`, `Hitbox.luau`, `RateLimiter.luau`, `Violations.luau`, `MovementGuard.luau` (speed and fly checks), `Retry.luau`. How they combine into combat, rounds, NPCs, and UI: `references/gameplay-systems.md`.
 
 ## Self-check (before replying)
 

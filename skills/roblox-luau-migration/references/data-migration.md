@@ -16,6 +16,8 @@ This is the step that can permanently delete progress. Go slowly, keep the old f
 3. Replace every `GetAsync`+`SetAsync` pair with one `UpdateAsync` transform; remove saves on every change; add the loaded flag, autosave, `PlayerRemoving` and `BindToClose` saves.
 4. Test with `MockDataStore` seeded with real-shaped old records (export a few, anonymized), plus empty, partial, and corrupt records.
 
+Moving to a new store or key: `PlayerData.start({ importLegacy = ... })` in `roblox-luau-programming` does the first-load fallback under the session lock, tested for failed reads, leaving mid-import, and rejoining (its `datastore-and-saving.md`).
+
 ## Rollout
 
 Old and new servers run side by side during an update. Make the new format readable by old servers, or use "migrate latest server only" (shut down old servers before players can reach new ones), or keep the old format until all servers are updated.

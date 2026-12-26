@@ -160,7 +160,8 @@ def sheets(named, arguments, studio_id):
 
 def compare_pairs(arguments, studio_id):
     """Old next to new from the same side, then both again up close where they differ most."""
-    pairs = [list(pair)[:2] for pair in arguments["pairs"]][:6]
+    pairs = [list(pair)[:2] for pair in arguments["pairs"]]
+    pairs, late = pairs[:6], pairs[6:]
     angles = [a for a in (arguments.get("angles") or ["corner"]) if a in DIRECTIONS][:3] or ["corner"]
     width, zoom = int(arguments.get("width", 300)), arguments.get("zoom", True)
     boxes = stage([path for pair in pairs for path in pair], arguments.get("same_size", True), studio_id)
@@ -179,6 +180,8 @@ def compare_pairs(arguments, studio_id):
                 notes.append(f"{name} {angle}: old {sides[0][4]:.2f} x {sides[0][5]:.2f} x {sides[0][6]:.2f}, new {sides[1][4]:.2f} x {sides[1][5]:.2f} x {sides[1][6]:.2f}, differs {apart:.1f}/255")
     finally:
         run_luau(CLEAR, studio_id=studio_id)
+    if late:
+        notes.append("NOT SHOWN, 6 pairs at a time: " + ", ".join(new for _, new in late))
     page = page_of(cells, 4 if zoom else 2 * min(2, len(cells) // 2), width)
     if arguments.get("file"):
         page.save(os.path.abspath(arguments["file"]))
@@ -190,24 +193,38 @@ def tool_compare(arguments):
     arguments = dict(arguments)
     if arguments.get("pairs"):
         return compare_pairs(arguments, studio_id)
-    items = list(arguments.get("items") or [])[:16]
+    items = list(arguments.get("items") or [])
+    items, late = items[:16], items[16:]
     if not items:
         return text_result("compare needs items or pairs", True)
     images = sheets([(item, item.split(".")[-1]) for item in items], arguments, studio_id)
     sizes = "\n".join(f"{n.split('.')[-1]} {b[4]:.2f} x {b[5]:.2f} x {b[6]:.2f}" for n, b in zip(items, arguments["boxes"]))
+    if late:
+        sizes += "\nNOT SHOWN, 16 at a time: " + ", ".join(late)
     return {"content": [{"type": "text", "text": sizes}] + images, "isError": False}
 
 
 FIND = """
 local id = %s
-local found, scripts = {}, {}
+local whole = "%%f[%%d]" .. id .. "%%f[%%D]" -- never a piece of a longer number
+local found, scripts, has = {}, {}, {}
+local NAMES = { "MeshId", "TextureID", "TextureId", "Texture", "SoundId", "AnimationId", "Image", "HoverImage", "PressedImage", "ColorMap", "NormalMap", "MetalnessMap", "RoughnessMap",
+	"Graphic", "ShirtTemplate", "PantsTemplate", "OverlayTextureId", "BaseTextureId", "Video", "SkyboxBk", "SkyboxDn", "SkyboxFt", "SkyboxLf", "SkyboxRt", "SkyboxUp" }
 for _, root in { workspace, RS, SSS, SS, SP, Lighting, game:GetService("StarterGui"), game:GetService("StarterPack"), game:GetService("SoundService"), game:GetService("ReplicatedFirst") } do
 	for _, d in root:GetDescendants() do
 		if d:IsA("LuaSourceContainer") then
-			if d.Source:find(id, 1, true) then scripts[#scripts + 1] = d end
+			if d.Source:find(whole) then scripts[#scripts + 1] = d end
 		else
-			for _, name in { "MeshId", "TextureID", "TextureId", "Texture", "SoundId", "AnimationId", "Image", "ColorMap", "Graphic", "SkyboxBk" } do
-				if name == "ColorMap" and d:IsA("Decal") then continue end -- the same picture as Texture
+			if not has[d.ClassName] then
+				local own = {}
+				for _, name in NAMES do
+					if name == "ColorMap" and d:IsA("Decal") then continue end -- the same picture as Texture
+					local ok, value = pcall(function() return (d :: any)[name] end)
+					if ok and type(value) == "string" then own[#own + 1] = name end
+				end
+				has[d.ClassName] = own
+			end
+			for _, name in has[d.ClassName] do
 				local ok, value = pcall(function() return (d :: any)[name] end)
 				if ok and type(value) == "string" and value:match("%%d+") == id then found[#found + 1] = { d, name } end
 			end
@@ -257,7 +274,7 @@ for _, item in found do
 	out[#out + 1] = d:GetFullName() .. "\\t" .. item[2] .. (if d:IsA("MeshPart") then f(" %.2f,%.2f,%.2f", d.Size.X, d.Size.Y, d.Size.Z) else "")
 end
 for _, s in scripts do
-	for n, line in s.Source:split("\\n") do if line:find(id, 1, true) then out[#out + 1] = f("%s:%d %s", s:GetFullName(), n, (line:gsub("%s+", " ")):sub(1, 140)) end end
+	for n, line in s.Source:split("\\n") do if line:find(whole) then out[#out + 1] = f("%s:%d %s", s:GetFullName(), n, (line:gsub("%s+", " ")):sub(1, 140)) end end
 end
 return table.concat(out, "\\n")"""
     ok, text, _ = run_luau(code, studio_id=studio.pick(arguments.get("studio_id")), exact=True)
@@ -284,7 +301,7 @@ local function mesh(fidelity)
 	return cache[fidelity]
 end
 for _, item in found do if item[2] == "MeshId" and item[1]:IsA("MeshPart") then mesh(item[1].CollisionFidelity) end end
-if dry then return f("would change %%d objects", #found) end
+if dry then return f("would change %%d objects, %%d scripts", #found, #scripts) end
 rec("swap " .. id, function()
 	for _, item in found do
 		local d, name = item[1], item[2]
@@ -302,8 +319,8 @@ rec("swap " .. id, function()
 	end
 end)
 for _, s in scripts do
-	local _, n = s.Source:gsub(id, "")
-	edit(s, { { id, new, n } })
+	local text, n = s.Source:gsub(whole, new)
+	edit(s, { { s.Source, text } })
 	out[#out + 1] = f("%%s x%%d", s:GetFullName(), n)
 end
 return f("%%d objects, %%d scripts changed", #found, #scripts) .. "\\n" .. table.concat(out, "\\n")"""

@@ -8,6 +8,8 @@ Tested building blocks in `assets/`, and how they fit together. Copy the module;
 | `Cooldowns.luau` | `lastUsed[player]` tables, debounce flags; adds charges and UI time remaining |
 | `StateMachine.luau` | `isAttacking` / `isStunned` / `canMove` booleans that contradict each other |
 | `Hitbox.luau` | `Touched` damage, single `GetPartsInPart` checks, client-reported hits |
+| `RateLimiter.luau`, `Violations.luau`, `MovementGuard.luau` | Per-remote debounce tables, strike counters that kick laggy players, per-frame speed checks (`anti-exploit.md`) |
+| `Retry.luau` | Hand-written retry loops around `*Async` calls (`networking-security.md`) |
 | `SessionStore.luau`, `PlayerData.luau` | Hand-written saving (`datastore-and-saving.md`) |
 
 ## An attack, end to end

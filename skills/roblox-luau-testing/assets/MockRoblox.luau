@@ -315,12 +315,69 @@ local function typeOf(value: any): string
 	return typeof(value)
 end
 
+-- vectors ----------------------------------------------------------------------------------------
+
+-- Enough of Vector3 and CFrame for distances and pull-backs. This CFrame is a position only: code
+-- that rotates needs Studio.
+local vectorMeta: any = {}
+
+local function newVector(x: number?, y: number?, z: number?): any
+	return table.freeze(setmetatable({ X = x or 0, Y = y or 0, Z = z or 0 }, vectorMeta))
+end
+
+function vectorMeta.__index(self: any, key: string): any
+	if key == "Magnitude" then
+		return math.sqrt(self.X * self.X + self.Y * self.Y + self.Z * self.Z)
+	elseif key == "Unit" then
+		return self / self.Magnitude
+	end
+	return rawget(vectorMeta, key)
+end
+function vectorMeta.__add(a: any, b: any): any
+	return newVector(a.X + b.X, a.Y + b.Y, a.Z + b.Z)
+end
+function vectorMeta.__sub(a: any, b: any): any
+	return newVector(a.X - b.X, a.Y - b.Y, a.Z - b.Z)
+end
+function vectorMeta.__mul(a: any, b: any): any
+	if type(a) == "number" then
+		return newVector(a * b.X, a * b.Y, a * b.Z)
+	elseif type(b) == "number" then
+		return newVector(a.X * b, a.Y * b, a.Z * b)
+	end
+	return newVector(a.X * b.X, a.Y * b.Y, a.Z * b.Z)
+end
+function vectorMeta.__div(a: any, b: any): any
+	return newVector(a.X / b, a.Y / b, a.Z / b)
+end
+function vectorMeta.__unm(a: any): any
+	return newVector(-a.X, -a.Y, -a.Z)
+end
+function vectorMeta.__eq(a: any, b: any): boolean
+	return a.X == b.X and a.Y == b.Y and a.Z == b.Z
+end
+function vectorMeta.Dot(a: any, b: any): number
+	return a.X * b.X + a.Y * b.Y + a.Z * b.Z
+end
+function vectorMeta.Lerp(a: any, b: any, alpha: number): any
+	return a + (b - a) * alpha
+end
+
+local vectorLibrary = { new = newVector, zero = newVector(), one = newVector(1, 1, 1) }
+local frameLibrary = {
+	new = function(position: any, y: number?, z: number?): any
+		return table.freeze({ Position = if type(position) == "table" then position else newVector(position, y, z) })
+	end,
+}
+
 -- services -------------------------------------------------------------------------------------
 
 local gameObject = newInstance("DataModel")
 gameObject.Name = "game"
 gameObject.JobId = "mock-server"
 gameObject.PlaceId = 1
+gameObject.PrivateServerId = ""
+gameObject.PrivateServerOwnerId = 0
 
 local function service(name: string): any
 	local created = newInstance(name)
@@ -655,6 +712,8 @@ local MockRoblox = {
 	OverlapParams = { new = function(): any
 		return {}
 	end },
+	Vector3 = vectorLibrary,
+	CFrame = frameLibrary,
 	services = state.services,
 	errors = state.errors,
 	warnings = state.warnings,
@@ -732,9 +791,31 @@ function MockRoblox.addPlayer(userId: number): any
 		player.kicks[#player.kicks + 1] = message or ""
 		MockRoblox.removePlayer(player)
 	end
+	player.CharacterAdded = newSignal()
+	player.CharacterRemoving = newSignal()
 	player.Parent = Players
 	Players.PlayerAdded:Fire(player)
 	return player
+end
+
+-- Spawns a character: a Model with a Humanoid and a HumanoidRootPart. Move it with
+-- root.Position = Vector3.new(...), as a client that owns its character would.
+function MockRoblox.addCharacter(player: any, position: any?): any
+	local character, humanoid, root = newInstance("Model"), newInstance("Humanoid"), newInstance("Part")
+	character.Name, humanoid.Name, root.Name = player.Name, "Humanoid", "HumanoidRootPart"
+	humanoid.Health, humanoid.WalkSpeed = 100, 16
+	root.Position = position or newVector()
+	function root:IsA(name: string): boolean
+		return name == "BasePart" or name == "Part"
+	end
+	function character:PivotTo(frame: any)
+		root.Position = frame.Position
+	end
+	humanoid.Parent, root.Parent = character, character
+	character.Parent = state.services.Workspace
+	player.Character = character
+	player.CharacterAdded:Fire(character)
+	return character, humanoid, root
 end
 
 function MockRoblox.removePlayer(player: any)

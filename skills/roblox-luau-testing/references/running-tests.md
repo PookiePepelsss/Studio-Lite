@@ -48,6 +48,7 @@ end
 
 - `advance(seconds)` moves time; `run(callback)` runs something that yields and returns its results.
 - `setLocalPlayer(player)` makes that player the client, so remotes work in both directions.
+- `addCharacter(player)` gives a Model, Humanoid, and root part with real `Vector3` positions, enough for distance and anti-cheat checks. Its `CFrame` is a position only.
 - Remotes and BindableEvents copy tables, as in Roblox: a handler that changes the copy changes nothing.
 - `store:failNext(n)` fails calls; `store:loseNextResponses(n)` lets the write land and then errors, which is what turns a naive retry into a double grant.
 - Check `MockRoblox.errors` at the end: errors inside spawned threads do not fail a test by themselves.

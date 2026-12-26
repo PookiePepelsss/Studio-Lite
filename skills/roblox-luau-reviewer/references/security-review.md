@@ -33,7 +33,9 @@ Treat every client as attacker-controlled. No client-side check is a defense.
 
 ## Scanner signatures (leads only)
 
-`SEC-01` loadstring · `SEC-02` InvokeClient · `SEC-03` remote handler with no type checks · `SEC-04` client sends a price, amount, or id · `SEC-05` secret or webhook in code · `SEC-06` server-only API in a client-readable place · `SEC-07` no `--!strict` · `SEC-08` Attribute read in a remote file · `SEC-09` no rate limit · `SEC-10` require by asset id · `SEC-11` obfuscated code · `LIFE-01` `PlayerAdded` without a loop over players who already joined. RemoteFunctions (`OnServerInvoke`) and handlers connected by name are checked like inline ones. Files are scanned one at a time: a check that lives in another module shows up as a lead to dismiss.
+`SEC-01` loadstring · `SEC-02` InvokeClient · `SEC-03` remote handler with no type checks · `SEC-04` client sends a price, amount, or id · `SEC-05` secret or webhook in code · `SEC-06` server-only API in a client-readable place · `SEC-07` no `--!strict` · `SEC-08` Attribute read in a remote file · `SEC-09` no rate limit · `SEC-10` require by asset id · `SEC-11` obfuscated code · `SEC-12` client number used in math with no lower bound (selling -5 pays out) · `SEC-13` client-chosen instance destroyed, moved, or edited unchecked · `SEC-14` client-chosen name cloned with no ownership check · `SEC-15` client text shown unfiltered · `SEC-16` permission by player name · `SEC-17` client value in an HTTP request · `SEC-18` grant in `PromptProductPurchaseFinished` · `LIFE-01` `PlayerAdded` without a loop over players who already joined. RemoteFunctions (`OnServerInvoke`) and handlers connected by name are checked like inline ones. `Remote.OnServerEvent:Connect(Module.method)` is followed into the module when both files are scanned. A check that lives in a function the scanner cannot recognise by name shows up as a lead to dismiss.
+
+`scripts/benchmark.py` measures the scanner on labelled exploits and safe scripts. When it misses something in a real review, add that script to `evals/benchmark/` first, then improve the rule.
 
 ## Report notes
 

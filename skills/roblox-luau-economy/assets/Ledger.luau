@@ -10,6 +10,10 @@ export type ItemRecord = {
 	origin: string, -- transaction type that created it, for audits
 }
 
+-- One side of a trade that is being saved (TradeSave.luau): what comes back if it fails, and what
+-- arrives if it succeeds. The offered things have already left the wallet.
+export type PendingTrade = { refund: Change, gain: Change }
+
 export type Wallet = {
 	balances: { [string]: number }, -- currency -> amount
 	stacks: { [string]: number }, -- stackable kind -> count
@@ -17,6 +21,8 @@ export type Wallet = {
 	applied: { [string]: number }, -- transaction id -> os.time() when applied
 	appliedOrder: { string }, -- the same ids, oldest first, so pruning never scans the map
 	recent: { { id: string, at: number, reason: string } }, -- bounded history for audits
+	claims: { [string]: number }?, -- ids of once-ever changes (codes, starter packs); never pruned
+	pendingTrades: { [string]: PendingTrade }?, -- trade id -> outcome not settled yet
 }
 
 export type Change = {
@@ -25,12 +31,15 @@ export type Change = {
 	stacks: { [string]: number }?, -- integer deltas
 	addItems: { ItemRecord }?,
 	removeItems: { string }?, -- item ids
+	-- Remember this id forever. `applied` keeps only the newest ids, so without this a player could
+	-- redeem a code, push its id out with small purchases, and redeem it again.
+	once: boolean?,
 }
 
 export type Limits = {
 	maxBalance: number,
 	maxStack: number,
-	keepApplied: number, -- how many transaction ids to remember (receipts need a long memory)
+	keepApplied: number, -- transaction ids to remember; retries come within minutes, so hundreds are plenty
 	keepRecent: number,
 }
 
@@ -153,6 +162,11 @@ local function commit(wallet: Wallet, transactionId: string, change: Change, lim
 	for _, item in change.addItems or {} do
 		wallet.items[item.id] = table.clone(item)
 	end
+	if change.once then
+		local claims = wallet.claims or {}
+		claims[transactionId] = os.time()
+		wallet.claims = claims
+	end
 	local order = orderOf(wallet) -- rebuild legacy order before recording, or the new id lands twice
 	local now = os.time()
 	wallet.applied[transactionId] = now
@@ -161,9 +175,14 @@ local function commit(wallet: Wallet, transactionId: string, change: Change, lim
 	forget(wallet, limits)
 end
 
+local function isApplied(wallet: Wallet, transactionId: string): boolean
+	local claims = wallet.claims
+	return wallet.applied[transactionId] ~= nil or (claims ~= nil and claims[transactionId] ~= nil)
+end
+
 -- Returns ok plus a reason. A transaction id that was already applied returns true, "duplicate".
 local function apply(wallet: Wallet, transactionId: string, change: Change, limits: Limits): (boolean, string?)
-	if wallet.applied[transactionId] then
+	if isApplied(wallet, transactionId) then
 		return true, "duplicate"
 	end
 	local ok, reason = validate(wallet, change, limits)
@@ -209,6 +228,7 @@ return table.freeze({
 	newWallet = newWallet,
 	newItem = newItem,
 	validate = validate,
+	isApplied = isApplied,
 	apply = apply,
 	applyPair = applyPair,
 })

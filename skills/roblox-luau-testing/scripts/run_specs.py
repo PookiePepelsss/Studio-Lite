@@ -18,7 +18,7 @@ import tempfile
 from pathlib import Path
 
 HARNESS = Path(__file__).resolve().parent.parent / "assets"
-NAMES = ["game", "workspace", "task", "Instance", "Enum", "os", "typeof", "warn", "RaycastParams", "OverlapParams"]
+NAMES = ["game", "workspace", "task", "Instance", "Enum", "os", "typeof", "warn", "RaycastParams", "OverlapParams", "Vector3", "CFrame"]
 PRELUDE = "local MockRoblox = require(\"./MockRoblox\") local {} = {} ".format(
     ", ".join(NAMES), ", ".join(f"MockRoblox.{name}" for name in NAMES))
 # The module name is the last part of the path: .Name, ["Name"], or :WaitForChild("Name").

@@ -4,8 +4,10 @@ import inspect
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -412,6 +414,140 @@ class ItemTest(unittest.TestCase):
         with mock.patch.object(itemtest, "config", lambda: {"item_test": os.path.join(tempfile.mkdtemp(), "none.luau")}):
             with self.assertRaises(RuntimeError):
                 itemtest.hooks()
+
+
+class Repairs(unittest.TestCase):
+    """One test per bug that was found by reading the code."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = folder.name
+
+    def patch(self, *args):
+        patch = mock.patch.object(*args)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_server_reads_utf8_whatever_the_code_page(self):
+        code = "import sys; sys.path.insert(0, %r); import core; core.utf8(sys.stdin, sys.stdout); print(ascii(sys.stdin.read()))" % os.path.dirname(core.__file__)
+        said = subprocess.run([sys.executable, "-c", code], input="h\u00e9 \u201d \U0001f600".encode(), capture_output=True, env={**os.environ, "PYTHONIOENCODING": "cp1252"})
+        self.assertEqual(said.stdout.decode().strip(), ascii("h\u00e9 \u201d \U0001f600"))
+
+    def test_ids_are_not_rounded(self):
+        for text in ("9b49bd54-fdcb-483e-9300-ab84e3470b5e", "1234567e-1234-4000-8000-000000000000", "v1.2.345678"):
+            self.assertEqual(core.NOISE.sub(core.short_number, text), text)
+        self.assertEqual(core.NOISE.sub(core.short_number, "x 0.26087695360183716, -1e-09"), "x 0.261, 0")
+
+    def test_broken_index_is_fetched_again(self):
+        with open(os.path.join(self.folder, "_index.json"), "w") as handle:
+            handle.write('{"a": {"pa')
+        self.assertEqual(features.load_index(self.folder), {})
+
+    def test_json_files_are_replaced_whole(self):
+        path = os.path.join(self.folder, "a.json")
+        core.write_json(path, {"a": 1})
+        with self.assertRaises(TypeError):
+            core.write_json(path, {"a": object()})
+        with open(path) as handle:
+            self.assertEqual(json.load(handle), {"a": 1})
+
+    def test_config_with_a_byte_order_mark_and_a_broken_one(self):
+        self.patch(core, "DATA", self.folder)
+        path = os.path.join(self.folder, "config.json")
+        with open(path, "w", encoding="utf-8-sig") as handle:
+            handle.write('{"group_id": 5}')
+        self.assertEqual(core.config()["group_id"], 5)
+        with open(path, "w") as handle:
+            handle.write('{"group_id": 5,}')
+        with self.assertRaises(RuntimeError):
+            core.config()
+
+    def test_file_names_fit_and_differ(self):
+        long = "A." * 200
+        self.assertLessEqual(len(features.safe_name(long)), 160)
+        self.assertNotEqual(features.safe_name(long + "x"), features.safe_name(long + "y"))
+
+    def test_a_failed_save_keeps_the_old_helper(self):
+        self.patch(server, "LIBRARY", self.folder)
+        self.patch(server, "run_luau", lambda code, *_, **__: ("bad" not in code, "no", []))
+        self.patch(server.studio, "pick", lambda *_: "x")
+        server.tool_run({"code": "good", "save_as": "h"})
+        self.assertTrue(server.tool_run({"code": "bad", "save_as": "h"})["isError"])
+        with open(os.path.join(self.folder, "h.luau")) as handle:
+            self.assertEqual(handle.read(), "good")
+
+    def test_steps_never_stop_a_play_they_did_not_start(self):
+        for starts, wanted in ((True, 1), (False, 0)):
+            calls = []
+
+            def play_tool(arguments):
+                calls.append(arguments.get("start", True))
+                return answer("", not starts)
+
+            self.patch(server, "tool_play", play_tool)
+            with mock.patch.dict(server.HANDLERS, {"play": play_tool, "run": lambda _: answer("no", True)}):
+                server.tool_steps({"steps": [{"tool": "play", "start": True}, {"tool": "run"}, {"tool": "play", "start": False}]})
+            self.assertEqual(calls.count(False), wanted)
+
+    def test_a_script_error_is_not_run_twice(self):
+        for said, times in (("AssistantCommand:3: player disconnected", 1), ("Studio is not connected", 2)):
+            link, calls = core.Studio(), []
+            link.studio_id = "a"
+            link.raw_call = lambda name, args, timeout=0, said=said: calls.append(name) or answer(said, True)
+            link.pick = lambda wanted=None, refresh=False: "a"
+            link.call("execute_luau", {})
+            self.assertEqual(len(calls), times)
+
+    def test_a_closed_connection_answers_at_once_and_is_not_repeated(self):
+        script = "import sys, json\nfor line in sys.stdin:\n m = json.loads(line)\n if m['method'] == 'tools/call': sys.exit()\n if 'id' in m: print(json.dumps({'id': m['id'], 'result': {}}), flush=True)"
+        path = os.path.join(self.folder, "fake.py")
+        with open(path, "w") as handle:
+            handle.write(script)
+        started, real = [], subprocess.Popen
+
+        def popen(_, **options):
+            started.append(real([sys.executable, path], **options))
+            return started[-1]
+
+        self.patch(core, "find_studio_mcp", lambda: "x")
+        link = core.Studio()
+        with mock.patch.object(core.subprocess, "Popen", popen):
+            began = time.time()
+            result = link.raw_call("execute_luau", {}, 20)
+        self.assertTrue(result["isError"])
+        self.assertIn("may have run", core.text_of(result))
+        self.assertLess(time.time() - began, 10)
+        self.assertEqual(len(started), 1)
+        for proc in started:
+            proc.wait(5)
+            proc.stdin.close()
+            proc.stdout.close()
+
+    def test_model_files_are_sent_as_what_they_are(self):
+        self.assertEqual(features.MODEL_TYPES[".fbx"], "model/fbx")
+        with self.assertRaises(RuntimeError):
+            features.upload_model("notes.txt", "notes", "x")
+
+    def test_unfinished_words_do_not_press_anything(self):
+        self.patch(extras.studio, "pick", lambda *_: "x")
+        self.patch(extras.studio, "call", lambda *_: self.fail("pressed"))
+        for step in ("", "key", "hold", "wait"):
+            self.assertTrue(extras.tool_press({"do": [step]})["isError"])
+
+    def test_a_running_play_cannot_get_a_throwaway_save(self):
+        self.patch(features.studio, "pick", lambda *_: "x")
+        self.patch(features.play, "mode", lambda *_: "Play")
+        self.assertTrue(features.tool_test({"save": "A", "take_over": True, "server": "return 1"})["isError"])
+
+    def test_one_chat_does_not_hide_lines_from_another(self):
+        self.patch(reader, "SHOWN", os.path.join(self.folder, "shown.json"))
+        with open(os.path.join(self.folder, "a.luau"), "w") as handle:
+            handle.write("one\ntwo")
+        self.patch(reader.features, "sync", lambda *_: (self.folder, {"a.luau": {"path": "SSS.A", "hash": "1"}}, 1, 0, 0))
+        for owner, there in (("1|", True), ("1|", False), ("2|", True)):
+            self.patch(reader, "owner", owner)
+            self.assertEqual("two" in core.text_of(reader.tool_read({"items": ["A:1-2"]})), there)
 
 
 if __name__ == "__main__":

@@ -11,7 +11,7 @@ import time
 
 import history
 import quality
-from core import DATA, HERE, fetch_string, long_string, place_key, run_json, run_luau, send_string, studio, text_of, text_result
+from core import DATA, HERE, fetch_string, long_string, place_key, run_json, run_luau, send_string, studio, text_of, text_result, write_json
 
 # Screenshots ---------------------------------------------------------------------------------
 
@@ -82,7 +82,9 @@ def views_of(arguments, studio_id, model):
             length = math.sqrt(sum(v * v for v in direction))
             found.append(([centre[i] + direction[i] / length * distance for i in range(3)], centre))
         return found, True
-    views = [(v[:3], v[3:6]) for v in arguments.get("views") or [] if len(v) == 6]
+    if any(len(v) != 6 for v in arguments.get("views") or []):
+        raise ValueError("each view is 6 numbers: camera x y z, target x y z")
+    views = [(v[:3], v[3:6]) for v in arguments.get("views") or []]
     if views and arguments.get("me"):
         flat = "{" + ",".join("{" + ",".join(str(float(n)) for n in c + t) + "}" for c, t in views) + "}"
         rows = run_json(
@@ -211,8 +213,9 @@ def tool_press(arguments):
     studio_id = studio.pick(arguments.get("studio_id"))
     spot = [600, 400]
     for step in arguments.get("do") or []:
-        words = step.split()
-        verb, rest = words[0], words[1:]
+        verb, *rest = step.split() or [""]
+        if verb in ("wait", "key", "hold", "type") and not rest:
+            return text_result(f"{verb} needs something after it, like: wait 0.5, key E, hold W 1.5, type hello", True)
         if verb == "wait":
             time.sleep(min(float(rest[0]), 20))
             continue
@@ -226,8 +229,9 @@ def tool_press(arguments):
                 actions.append({"action": {"down": "mouseButtonDown", "up": "mouseButtonUp"}.get(verb, "mouseButtonClick"), "mouse_button": "right" if verb == "right" else "left"})
             result = studio.call("user_mouse_input", {"actions": actions, "datamodel_type": "Client"}, studio_id)
         elif verb == "hold":
+            held = min(float(rest[1]) if len(rest) > 1 else 1, 20)  # read before the key goes down, or a typo leaves it down
             studio.call("user_keyboard_input", {"actions": [{"action": "keyDown", "key_code": rest[0]}], "datamodel_type": "Client"}, studio_id)
-            time.sleep(min(float(rest[1]) if len(rest) > 1 else 1, 20))
+            time.sleep(held)
             result = studio.call("user_keyboard_input", {"actions": [{"action": "keyUp", "key_code": rest[0]}], "datamodel_type": "Client"}, studio_id)
         elif verb in ("key", "type"):
             action = {"action": "keyPress", "key_code": rest[0]} if verb == "key" else {"action": "textInput", "text_inputs": step[5:]}
@@ -365,22 +369,26 @@ def tool_upload(arguments):
 
 
 def tool_push(arguments):
+    import features
+
     studio_id = studio.pick(arguments.get("studio_id"))
     folder = os.path.abspath(arguments["folder"])
     root = os.path.join(DATA, "sync", place_key(studio_id))
-    index_path = os.path.join(root, "_index.json")
-    index = json.load(open(index_path, encoding="utf-8"))
+    index = features.load_index(root)
     if os.path.normcase(folder) == os.path.normcase(root):
         return text_result("folder must be a copy, not the mirror itself", True)
     done, same, problems, before = [], 0, [], {}
     for name in sorted(os.listdir(folder)):
         if not name.endswith(".luau"):
             continue
-        text = open(os.path.join(folder, name), encoding="utf-8", newline="").read()
+        with open(os.path.join(folder, name), encoding="utf-8-sig", newline="") as handle:
+            text = handle.read().replace("\r\n", "\n")  # Luau turns them into \n on the way in
         entry = index.get(name)
-        if entry and open(os.path.join(root, name), encoding="utf-8", newline="").read() == text:
-            same += 1
-            continue
+        if entry:
+            with open(os.path.join(root, name), encoding="utf-8", newline="") as handle:
+                if handle.read().replace("\r\n", "\n") == text:
+                    same += 1
+                    continue
         if not entry and not arguments.get("create"):
             problems.append(f"{name}: not in the game (create=true makes a ModuleScript)")
             continue
@@ -408,8 +416,7 @@ def tool_push(arguments):
             handle.write(text)
         index[name] = {"path": entry["path"] if entry else name[:-5], "class": entry["class"] if entry else "ModuleScript", "hash": result.strip()}
         done.append(name[:-5].rsplit(".", 1)[-1])
-    with open(index_path, "w", encoding="utf-8") as handle:
-        json.dump(index, handle)
+    write_json(os.path.join(root, "_index.json"), index)
     lines = [f"{len(done)} pushed, {same} unchanged, {len(problems)} not pushed"]
     if done:
         lines.append(", ".join(done))
@@ -521,7 +528,8 @@ usage_lock = threading.Lock()
 
 def read_usage():
     try:
-        return json.load(open(USAGE, encoding="utf-8"))
+        with open(USAGE, encoding="utf-8") as handle:
+            return json.load(handle)
     except (OSError, ValueError):
         return {}
 
@@ -546,8 +554,7 @@ def note_usage(name, arguments, result):
             row[2] += spent
             for day in sorted(data)[:-60]:
                 del data[day]
-            with open(USAGE, "w", encoding="utf-8") as handle:
-                json.dump(data, handle)
+            write_json(USAGE, data)
     except Exception:
         pass
 

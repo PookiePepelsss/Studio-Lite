@@ -5,15 +5,17 @@ import os
 import re
 import shutil
 import tempfile
+import threading
 import time
 import zipfile
+import zlib
 
 import extras
 import glb
 import history
 import names
 import play
-from core import DATA, HERE, clean, collapse_runs, config, fetch_string, fold_paths, long_string, place_key, renumber, run_json, run_luau, studio, text_of, text_result
+from core import DATA, HERE, clean, collapse_runs, config, fetch_string, fold_paths, long_string, place_key, renumber, run_json, run_luau, studio, text_of, text_result, write_json
 
 CHECK = open(os.path.join(HERE, "check.luau"), encoding="utf-8").read()
 QEM = open(os.path.join(HERE, "qem.luau"), encoding="utf-8").read()
@@ -101,6 +103,8 @@ def tool_console(arguments):
 def tool_test(arguments):
     studio_id = studio.pick(arguments.get("studio_id"))
     running = play.mode(studio_id) != "Edit"
+    if running and arguments.get("save"):
+        return text_result("save needs a fresh Play: the one that is running already uses the real saves. Stop it first.", True)
     if running and not arguments.get("take_over"):
         return text_result("Play is already running, maybe the user is testing. Ask them, or take_over=true if you started it.", True)
     report, pictures, failed = [], [], False
@@ -123,9 +127,12 @@ def tool_test(arguments):
                     ok, text = extras.run_live(arguments[key], model, studio_id, float(arguments.get("timeout", 30)))
                 else:
                     ok, text, _ = run_luau(arguments[key], datamodel=model, studio_id=studio_id)
+                failed = failed or not ok
                 report.append(f"[{key}{'' if ok else ' ERROR'}] {text}")
         if arguments.get("press"):
-            report.append("[press] " + text_of(extras.tool_press({"do": arguments["press"], "studio_id": studio_id})))
+            pressed = extras.tool_press({"do": arguments["press"], "studio_id": studio_id})
+            failed = failed or bool(pressed.get("isError"))
+            report.append(f"[press{' ERROR' if pressed.get('isError') else ''}] " + text_of(pressed))
         if arguments.get("after"):
             time.sleep(float(arguments["after"]))
         if arguments.get("shots"):
@@ -177,7 +184,9 @@ def tool_check(arguments):
         unknown = []
         for key, info in index.items():
             if not inside or info["path"] in inside or info["path"].startswith(tuple(p + "." for p in inside)):
-                for line, name in names.undeclared(open(os.path.join(root, key), encoding="utf-8").read()):
+                with open(os.path.join(root, key), encoding="utf-8") as handle:
+                    source = handle.read()
+                for line, name in names.undeclared(source):
                     unknown.append(f"{info['path']}:{line}  unknown name {name}")
         if unknown:
             text = f"{len(unknown)} unknown name(s):\n" + "\n".join(unknown[:60]) + "\n" + text
@@ -194,16 +203,34 @@ LIST_PAGE = (
 BATCH_CHARS = 30000
 
 
+sync_lock = threading.Lock()
+
+
 def safe_name(path):
-    return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", path)
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", path)
+    return name if len(name) <= 160 else f"{name[:150]}~{zlib.crc32(name.encode()):08x}"  # Windows refuses very long file names
+
+
+def load_index(root):
+    """The mirror's list of scripts; empty when it is missing or broken, so everything is fetched again."""
+    try:
+        with open(os.path.join(root, "_index.json"), encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return {}
 
 
 def sync(studio_id=None):
+    with sync_lock:  # two tools at once would write the same files
+        return sync_now(studio_id)
+
+
+def sync_now(studio_id):
     place = place_key(studio_id)
     root = os.path.join(DATA, "sync", place)
     os.makedirs(root, exist_ok=True)
     index_path = os.path.join(root, "_index.json")
-    index = json.load(open(index_path, encoding="utf-8")) if os.path.exists(index_path) else {}
+    index = load_index(root)
     listing = []
     first = 1
     while True:
@@ -218,8 +245,9 @@ def sync(studio_id=None):
         if not digest:
             continue
         name = safe_name(full)
-        used[name] = used.get(name, 0) + 1
-        key = name + ("" if used[name] == 1 else f"~{used[name]}") + ".luau"
+        same = name.lower()  # Windows and Mac see Shop and shop as one file
+        used[same] = used.get(same, 0) + 1
+        key = name + ("" if used[same] == 1 else f"~{used[same]}") + ".luau"
         seen.add(key)
         if index.get(key, {}).get("hash") != digest or not os.path.exists(os.path.join(root, key)):
             stale.append((position, key, full, cls, digest, length))
@@ -244,10 +272,10 @@ def sync(studio_id=None):
             continue
         if group:
             wanted = "{" + ",".join(str(p[0]) for p in group) + "}"
-            sources = run_json(f"local list = scripts() local out = {{}} for _, i in {wanted} do local s = list[i] out[#out + 1] = s and s.Source or false end return j(out)", studio_id)
+            sources = run_json(f"local list = scripts() local out = {{}} for _, i in {wanted} do local s = list[i] out[#out + 1] = s and {{ s:GetFullName(), s.Source }} or false end return j(out)", studio_id)
             for (position, key, full, cls, digest, _), source in zip(group, sources):
-                if source is not False:
-                    save(key, full, cls, digest, source)
+                if source and source[0] == full:  # scripts can come and go in between
+                    save(key, full, cls, digest, source[1])
                     fetched += 1
         group, group_size = ([item], item[5]) if item is not None else ([], 0)
     removed = 0
@@ -259,8 +287,7 @@ def sync(studio_id=None):
                 pass
             del index[key]
             removed += 1
-    with open(index_path, "w", encoding="utf-8") as handle:
-        json.dump(index, handle)
+    write_json(index_path, index)
     return root, index, len(listing), fetched, removed
 
 
@@ -277,7 +304,7 @@ def tool_search(arguments):
         root, index, *_ = sync(arguments.get("studio_id"))
     else:
         root = os.path.join(DATA, "sync", place_key(arguments.get("studio_id")))
-        index = json.load(open(os.path.join(root, "_index.json"), encoding="utf-8"))
+        index = load_index(root)
     regex = re.compile(pattern if arguments.get("regex") else re.escape(pattern), 0 if arguments.get("case") else re.I)
     limit = int(arguments.get("limit", 60))
     width = int(arguments.get("width", 140))
@@ -287,7 +314,8 @@ def tool_search(arguments):
         if within and not info["path"].startswith(within):
             continue
         try:
-            text = open(os.path.join(root, key), encoding="utf-8").read()
+            with open(os.path.join(root, key), encoding="utf-8") as handle:
+                text = handle.read()
         except OSError:
             continue
         if not regex.search(text):
@@ -385,7 +413,13 @@ def find_model_folder(source):
     raise RuntimeError(f"not a folder or zip: {source}")
 
 
+MODEL_TYPES = {".glb": "model/gltf-binary", ".gltf": "model/gltf+json", ".fbx": "model/fbx"}
+
+
 def upload_model(path, name, studio_id):
+    kind = MODEL_TYPES.get(os.path.splitext(path)[1].lower())
+    if not kind:
+        raise RuntimeError("cannot upload " + os.path.basename(path) + ": models are .glb, .gltf or .fbx")
     settings = config()
     if settings.get("group_id"):
         creator = {"groupId": str(settings["group_id"])}
@@ -393,8 +427,8 @@ def upload_model(path, name, studio_id):
         creator = {"userId": str(settings["user_id"])}
     else:
         raise RuntimeError("set group_id or user_id in ~/.studio-lite/config.json so uploads have an owner")
-    body = json.dumps({"request": {"assetType": "Model", "displayName": name, "description": name, "creationContext": {"creator": creator}}})
-    result = studio.call("open_cloud_invoke", {"method": "POST", "endpoint": "/assets/v1/assets", "body": body, "files": [{"name": "fileContent", "path": path, "contentType": "model/gltf-binary"}], "scopes": ["asset:read", "asset:write"]}, studio_id)
+    body = json.dumps({"request": {"assetType": "Model", "displayName": name[:50], "description": name, "creationContext": {"creator": creator}}})
+    result = studio.call("open_cloud_invoke", {"method": "POST", "endpoint": "/assets/v1/assets", "body": body, "files": [{"name": "fileContent", "path": path, "contentType": kind}], "scopes": ["asset:read", "asset:write"]}, studio_id)
     text = text_of(result)
     match = re.search(r'"operationId"\s*:\s*"([^"]+)"', text)
     if not match:

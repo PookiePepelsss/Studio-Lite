@@ -3,6 +3,7 @@
 -- and shutdown, idempotent receipts. Server-only (ServerScriptService).
 --
 -- Edit three things for your game: the PlayerData type with newTemplate(), migrations, isValid().
+-- Moving from an older save system: pass `importLegacy` to start().
 
 local DataStoreService = game:GetService("DataStoreService")
 local HttpService = game:GetService("HttpService")
@@ -21,6 +22,14 @@ export type ReceiptInfo = {
 	PurchaseId: string,
 	PlayerId: number,
 	ProductId: number,
+}
+
+export type StartOptions = {
+	-- Called once for a player with no record here yet. Return their old save, shaped like the
+	-- oldest version your migrations understand (with its schemaVersion), or nil for a new player.
+	-- Let it error when the old store cannot be read: the player is asked to rejoin. Swallowing
+	-- that error would give a returning player an empty save, and the empty save would then stick.
+	importLegacy: ((userId: number) -> { [string]: any }?)?,
 }
 
 type Session = {
@@ -52,6 +61,7 @@ local loadedEvent = Instance.new("BindableEvent")
 -- `sessions`: the last player's leaving removes their session before their save has landed.
 local inFlight = 0
 local closing = false
+local importLegacy: ((userId: number) -> { [string]: any }?)? = nil
 
 -- migrations[n]: version n to n + 1
 local migrations: { [number]: (data: { [string]: any }) -> () } = {
@@ -176,6 +186,25 @@ local function releaseSession(player: Player)
 	inFlight -= 1
 end
 
+-- Roblox resends a purchase only until it is confirmed, so old receipts can go. Without this the
+-- record grows with every purchase for the life of the account.
+local function pruneReceipts(receipts: { [string]: number })
+	const keep = 200
+	local order: { string } = {}
+	for purchaseId in receipts do
+		order[#order + 1] = purchaseId
+	end
+	if #order <= keep then
+		return
+	end
+	table.sort(order, function(a: string, b: string): boolean
+		return receipts[a] > receipts[b]
+	end)
+	for index = keep + 1, #order do
+		receipts[order[index]] = nil
+	end
+end
+
 local function startAutosave(player: Player, session: Session)
 	session.autosave = task.spawn(function()
 		task.wait(math.random(10, 60)) -- stagger so servers do not save in lockstep
@@ -227,7 +256,21 @@ local function load(player: Player)
 		return
 	end
 
-	local data: any = stored or newTemplate()
+	local data: any = stored
+	if data == nil and importLegacy then
+		local ok, result = pcall(importLegacy, player.UserId)
+		if sessions[player] ~= session then
+			store.unlock(key, session.token)
+			return
+		end
+		if not ok then
+			warn(`[PlayerData] old save of {key} could not be read: {result}`)
+			reject(player, session, "Could not load your data. Please rejoin in a minute.")
+			return
+		end
+		data = result
+	end
+	data = data or newTemplate()
 	if not migrate(data) then
 		reject(player, session, "Your data could not be read. Please contact support.")
 		return
@@ -238,6 +281,7 @@ local function load(player: Player)
 		return
 	end
 
+	pruneReceipts(data.receipts)
 	session.data = data
 	session.loaded = true
 	startAutosave(player, session)
@@ -291,7 +335,8 @@ function PlayerData.processReceipt(
 	return if write(player, session, false) then Enum.ProductPurchaseDecision.PurchaseGranted else notYet
 end
 
-function PlayerData.start()
+function PlayerData.start(options: StartOptions?)
+	importLegacy = if options then options.importLegacy else nil
 	Players.PlayerAdded:Connect(onPlayerAdded)
 	Players.PlayerRemoving:Connect(releaseSession)
 	for _, player in Players:GetPlayers() do

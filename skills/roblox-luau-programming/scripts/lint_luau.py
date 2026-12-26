@@ -149,7 +149,9 @@ def check(name: str, src: str):
         problems.append("GetAsync + SetAsync read-modify-write")
     if re.search(r"\bSetAsync\s*\(", joined) and "UpdateAsync" not in joined and not memory_only:
         problems.append("SetAsync without UpdateAsync")
-    if "GetDataStore" in joined and "MockRoblox" not in joined:  # specs only look inside the fake store
+    # A file that hands its store to one of these modules leaves locking, retries, and shutdown to it.
+    delegated = re.search(r"require\([^)]*\b(?:PlayerData|SessionStore|ProfileStore)\b", joined) and not re.search(r":(?:Set|Update|Remove|Increment)Async\s*\(", joined)
+    if "GetDataStore" in joined and "MockRoblox" not in joined and not delegated:  # specs only look inside the fake store
         if "BindToClose" not in joined:
             problems.append("DataStore code without BindToClose save")
         if not re.search(r"\bloaded\b", joined, re.I):
@@ -171,7 +173,7 @@ def check(name: str, src: str):
         problems.append("remote handler takes a client-supplied result/value (damage/price/key/...)")
 
     if re.search(r"\b(?:UpdateAsync|GetAsync|SetAsync|RequestAsync|IncrementAsync)\s*\(", joined):
-        if "pcall" not in joined and not re.search(r"\b[Rr]etry\b", joined):
+        if not delegated and "pcall" not in joined and not re.search(r"\b[Rr]etry\b", joined):
             problems.append("external call (DataStore/HTTP) with no pcall or retry wrapper")
     if re.search(r"OnServerEvent|OnServerInvoke", joined) and handlers_take_payload(joined) and not re.search(r"\b(?:typeof|type)\s*\(|\bvalidate\w*\s*\(|\bSchema\.", joined):
         problems.append("remote handler with no typeof/type validation")

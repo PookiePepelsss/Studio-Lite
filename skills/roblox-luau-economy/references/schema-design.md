@@ -11,8 +11,10 @@ export type PlayerRecord = {
 		applied: { [string]: number },
 		appliedOrder: { string }, -- applied ids oldest first; older records get it rebuilt on load
 		recent: { { id: string, at: number, reason: string } },
+		claims: { [string]: number }?, -- once-ever ids: codes, starter packs
+		pendingTrades: { [string]: any }?, -- trades caught by a crash, settled on load (TradeSave)
 	},
-	claims: { [string]: number }, -- "daily" -> last claim os.time(), "code:SUMMER" -> time
+	daily: { lastDay: number, streak: number },
 	stats: { [string]: number },
 }
 ```

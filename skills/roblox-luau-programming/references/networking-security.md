@@ -14,36 +14,7 @@ Principles (server authority, boundary validation, quiet failure, secrets server
 
 Every DataStore, MemoryStore, HTTP, and marketplace call is wrapped in `pcall`. Retry only transient failures, with exponential backoff and jitter; never blind-retry a non-idempotent operation (a purchase, a POST without an idempotency key).
 
-```lua
---!strict
--- ServerScriptService/Server/Retry.luau
-local Retry = {}
-
-export type Options = {
-	maxAttempts: number,
-	baseDelaySeconds: number,
-	-- return false for errors that will never succeed (bad request, forbidden)
-	isTransient: ((errorMessage: string) -> boolean)?,
-}
-
-function Retry.run<T>(options: Options, operation: () -> T): (boolean, T | string)
-	for attempt = 1, options.maxAttempts do
-		local ok, result = pcall(operation)
-		if ok then
-			return true, result
-		end
-		local message = tostring(result)
-		local isTransient = options.isTransient
-		if attempt == options.maxAttempts or (isTransient and not isTransient(message)) then
-			return false, message
-		end
-		task.wait(options.baseDelaySeconds * 2 ^ (attempt - 1) + math.random())
-	end
-	return false, "no attempts made"
-end
-
-return table.freeze(Retry)
-```
+Copy `assets/Retry.luau`: `Retry.run({ maxAttempts = 3, baseDelaySeconds = 1 }, operation)` returns `true, result` or `false, message`. Pass `isTransient` to stop at once on errors that never succeed. An error does not prove the write failed: the answer can be lost after it landed, so repeat only what is safe to do twice.
 
 HTTP (keys in the Secrets store, never in source; only enabled on the server):
 

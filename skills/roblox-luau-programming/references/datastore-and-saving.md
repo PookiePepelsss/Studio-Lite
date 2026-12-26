@@ -47,6 +47,25 @@ PlayerData.start() -- after connecting, or players already in the server are mis
 
 `loaded` passes only the player on purpose: BindableEvents and remotes copy tables, so a table sent through one is a copy, and changes to it are never saved.
 
+## Moving from an older save system
+
+```lua
+--!strict
+local DataStoreService = game:GetService("DataStoreService")
+local PlayerData = require(script.Parent.PlayerData)
+
+local oldStore = DataStoreService:GetDataStore("OldSaves") -- read only: never write or delete here
+
+PlayerData.start({
+	importLegacy = function(userId: number): { [string]: any }?
+		local saved = oldStore:GetAsync(tostring(userId)) -- no pcall: an error must reach PlayerData
+		return if saved then { schemaVersion = 1, gold = saved.Gold, inventory = saved.Items } else nil
+	end,
+})
+```
+
+It runs once per player, under the session lock, only while they have no new record. If the old store cannot be read, the player is asked to rejoin instead of getting an empty save that would then replace their progress. Close the old servers before players reach the new ones, or progress made there afterwards is not imported.
+
 ## Wiring a developer product
 
 ```lua

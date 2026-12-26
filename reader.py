@@ -4,14 +4,17 @@ import json
 import math
 import os
 import re
+import threading
 import time
 
 import features
-from core import DATA, config, text_result
+from core import DATA, config, text_result, write_json
 from quality import block_end
 
 SHOWN = os.path.join(DATA, "shown.json")
 FORGET = 45 * 60
+owner = ""  # the MCP server sets this, so one chat never skips what only another chat has seen
+lock = threading.Lock()
 LONG_LINE = 400
 TOPIC_LINES = 260
 WHOLE = 60
@@ -188,7 +191,7 @@ def tool_read(arguments):
         with open(os.path.join(root, key), encoding="utf-8", newline="") as handle:
             sources[info["path"]] = handle.read().replace("\r\n", "\n")
     digests = {info["path"]: info["hash"] for info in index.values()}
-    shown, out, failed, last_path = load_shown(), [], 0, ""
+    shown, out, failed, last_path, touched = load_shown(), [], 0, "", set()
     for item in items:
         rest = []
         try:
@@ -207,7 +210,7 @@ def tool_read(arguments):
             if first is None:
                 out.append(f"== {path}\n{title}")
                 continue
-            key = root + "|" + path
+            key = owner + root + "|" + path
             before = shown.get(key)
             if not before or before["hash"] != digests[path]:
                 before = {"hash": digests[path], "ranges": []}
@@ -218,6 +221,7 @@ def tool_read(arguments):
             before["ranges"].append([first, last])
             before["at"] = time.time()
             shown[key] = before
+            touched.add(key)
             source = sources[path].split("\n")
             for start, end in new:
                 lines = [line if len(line) <= LONG_LINE else line[:LONG_LINE] + " ...[cut]" for line in source[start - 1 : end]]
@@ -227,6 +231,6 @@ def tool_read(arguments):
                 out.append(f"(rest of {first}-{last} already shown)")
         if rest:
             out.append(f"also ({len(rest)}): " + ", ".join(rest[:25]))
-    with open(SHOWN, "w", encoding="utf-8") as handle:
-        json.dump(shown, handle)
+    with lock:
+        write_json(SHOWN, {**load_shown(), **{key: shown[key] for key in touched}})
     return text_result("\n".join(out), failed == len(items), int(arguments.get("max_chars", 30000)))

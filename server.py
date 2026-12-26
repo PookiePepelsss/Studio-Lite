@@ -23,7 +23,7 @@ import history  # noqa: E402
 import play  # noqa: E402
 import quality  # noqa: E402
 import reader  # noqa: E402
-from core import DATA, DEFAULT_CHARS, HERE, cap, run_luau, studio, text_of, text_result
+from core import DATA, DEFAULT_CHARS, HERE, cap, run_luau, studio, text_of, text_result, utf8
 
 SKILLS = os.path.join(HERE, "skills")
 out_lock = threading.Lock()
@@ -45,6 +45,12 @@ def library_file(name):
     return os.path.join(LIBRARY, name + ".luau")
 
 
+def save_helper(path, code):
+    os.makedirs(LIBRARY, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(code)
+
+
 def tool_run(arguments):
     studio_id = arguments.get("studio_id")
     code = arguments.get("code", "")
@@ -54,19 +60,22 @@ def tool_run(arguments):
         if not os.path.isfile(path):
             saved = sorted(f[:-5] for f in os.listdir(LIBRARY)) if os.path.isdir(LIBRARY) else []
             return text_result(f"no saved helper {name}; saved: {', '.join(saved) or 'none'}", True)
-        lead.append(open(path, encoding="utf-8").read())
+        with open(path, encoding="utf-8") as handle:
+            lead.append(handle.read())
+    keep = library_file(arguments["save_as"]) if arguments.get("save_as") else None
     if arguments.get("live"):
         ok, text = extras.run_live("\n".join(lead + [code]), arguments.get("datamodel", "Server"), studio.pick(studio_id), arguments.get("timeout", 30))
+        if keep and ok:
+            save_helper(keep, code)
         return text_result(text, not ok, arguments.get("max_chars", DEFAULT_CHARS))
-    if arguments.get("save_as"):
-        os.makedirs(LIBRARY, exist_ok=True)
-        with open(library_file(arguments["save_as"]), "w", encoding="utf-8") as handle:
-            handle.write(code)
+    saving = code
+    if keep:
         code += "\nreturn 'saved'"
     ok, text, edits = run_luau(code, arguments.get("datamodel", "Edit"), studio_id, helpers=not arguments.get("raw"), lead="\n".join(lead))
-    if arguments.get("save_as") and not ok:
-        os.remove(library_file(arguments["save_as"]))
+    if keep and not ok:
         return text_result("not saved: " + text, True)
+    if keep:
+        save_helper(keep, saving)
     note = ""
     if edits:
         try:
@@ -91,7 +100,7 @@ def tool_run(arguments):
 
 def tool_steps(arguments):
     """Runs several tools in order in one call and stops at the first one that fails."""
-    content, steps = [], arguments.get("steps") or []
+    content, steps, playing = [], arguments.get("steps") or [], False
     for number, step in enumerate(steps, start=1):
         step = dict(step)
         name = step.pop("tool", None)
@@ -105,6 +114,8 @@ def tool_steps(arguments):
             result = handler(step)
         except Exception as error:
             result = text_result(f"studio-lite: {error}", True)
+        if name == "play" and not result.get("isError"):
+            playing = step.get("start", True)
         text = text_of(result)
         if text and not (step.get("quiet") and not result.get("isError")):
             content.append({"type": "text", "text": f"{number} {name}{' ERROR' if result.get('isError') else ''}: {text}"})
@@ -113,7 +124,7 @@ def tool_steps(arguments):
             left = len(steps) - number
             if left:
                 content.append({"type": "text", "text": f"stopped, {left} step(s) not run"})
-            if any(later.get("tool") == "play" and later.get("start") is False for later in steps[number:]):
+            if playing and any(later.get("tool") == "play" and later.get("start") is False for later in steps[number:]):  # never the user's own Play
                 content.append({"type": "text", "text": text_of(tool_play({"start": False}))})
             return {"content": content, "isError": True}
     return {"content": content or [{"type": "text", "text": "done"}], "isError": False}
@@ -144,7 +155,8 @@ def skill_list():
         doc = os.path.join(SKILLS, name, "SKILL.md")
         if not os.path.isfile(doc):
             continue
-        match = re.search(r"^description:\s*(.+)$", open(doc, encoding="utf-8").read(), re.M)
+        with open(doc, encoding="utf-8") as handle:
+            match = re.search(r"^description:\s*(.+)$", handle.read(), re.M)
         files = []
         for root, _, names in os.walk(os.path.join(SKILLS, name)):
             for file in names:
@@ -166,7 +178,8 @@ def tool_skill(arguments):
     target = os.path.realpath(os.path.join(base, arguments.get("file") or "SKILL.md"))
     if not target.startswith(base + os.sep) or not os.path.isfile(target):
         return text_result(f"no file {arguments.get('file')} in {name}; skill with no name lists every file", True)
-    text = open(target, encoding="utf-8").read()
+    with open(target, encoding="utf-8") as handle:
+        text = handle.read()
     if os.path.basename(target) == "SKILL.md":
         text = re.sub(r"\A---\n.*?\n---\n+", "", text.replace("\r\n", "\n"), flags=re.S).replace("Base directory for this skill", "Skill folder")
         text += f"\n\n[studio-lite: read this skill's other files with skill(name=\"{name}\", file=\"references/<file>.md\") etc.]"
@@ -272,7 +285,7 @@ RARE = [
         "compile-checked, saved for undo. create=true also makes new ModuleScripts from A.B.Name.luau."
     ), {"folder": S, "create": B}, ["folder"]),
     tool("changes", "Scripts edited with edit(), newest last (all=true includes earlier sessions).", {"all": B, "last": I}),
-    tool("undo", "Undo the last edit (steps=N for more, or id=prefix from changes). Refuses if later edits to that script would be lost unless force=true.",
+    tool("undo", "Undo the last edit (steps=N for more, or id=prefix from changes). Refuses if later edits to that script, or changes made by hand, would be lost unless force=true.",
          {"steps": I, "id": S, "force": B}),
     tool("sync", "Mirror the game's own scripts to ~/.studio-lite/sync/<place> (only changed ones are fetched).", {}),
     tool("optimize", (
@@ -356,6 +369,8 @@ def handle(message):
 
 
 def main():
+    utf8(sys.stdin, sys.stdout)
+    reader.owner = f"{os.getpid()}|"
     for line in sys.stdin:
         line = line.strip()
         if not line:
