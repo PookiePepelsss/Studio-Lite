@@ -540,6 +540,37 @@ class Repairs(unittest.TestCase):
         self.patch(features.play, "mode", lambda *_: "Play")
         self.assertTrue(features.tool_test({"save": "A", "take_over": True, "server": "return 1"})["isError"])
 
+    def test_fix_changes_only_the_named_text_of_the_last_script(self):
+        ran = []
+        handle = server.fixable("run", lambda arguments: ran.append(arguments) or core.text_result("ok"))
+        self.patch(server, "sent", {})
+        with self.assertRaisesRegex(RuntimeError, "send the whole script"):
+            handle({"fix": [["a", "b"]]})
+        handle({"code": "local cost = 1 return cost", "datamodel": "Server"})
+        handle({"code": "return 7"})
+        handle({"fix": [["cost = 1", "cost = 2"]], "timeout": 5})
+        self.assertEqual(ran[-1], {"code": "local cost = 2 return cost", "datamodel": "Server", "timeout": 5})
+        handle({"fix": [["cost = 2", "cost = 3"], ["return cost", "return cost * 2"]]})
+        self.assertEqual(ran[-1]["code"], "local cost = 3 return cost * 2")
+        self.assertEqual(len(ran), 4)
+
+    def test_fix_runs_nothing_when_the_text_is_unclear(self):
+        ran = []
+        handle = server.fixable("test", lambda arguments: ran.append(arguments) or core.text_result("ok"))
+        self.patch(server, "sent", {})
+        handle({"server": "print(1) return a", "client": "print(1)", "save": "Shop"})
+        for fix, why in (([["print(1)", "x"]], "2 times"), ([["return a", "return b"], ["gone", "x"]], "fix 2.*not in"), ([["", "x"]], "pairs"), ([], "pairs"), ([["a"]], "pairs")):
+            with self.assertRaisesRegex(RuntimeError, why):
+                handle({"fix": fix})
+        with self.assertRaisesRegex(RuntimeError, "not both"):
+            handle({"fix": [["return a", "return b"]], "server": "return 1"})
+        self.assertEqual(len(ran), 1)
+        handle({"fix": [["return a", "return b"]]})
+        self.assertEqual(ran[-1], {"server": "print(1) return b", "client": "print(1)", "save": "Shop"})
+
+    def test_run_without_a_script_says_what_it_needs(self):
+        self.assertTrue(server.HANDLERS["run"]({})["isError"])
+
     def test_one_chat_does_not_hide_lines_from_another(self):
         self.patch(reader, "SHOWN", os.path.join(self.folder, "shown.json"))
         with open(os.path.join(self.folder, "a.luau"), "w") as handle:

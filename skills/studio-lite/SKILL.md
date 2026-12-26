@@ -30,6 +30,7 @@ One job, one call. Find the job below and send that call as written; these argum
 - **Several calls you already know:** one `steps`. Its steps take every tool above by name, `item`, `model`, `uses` and `swap` too, arguments beside `tool`.
 - **Luau in `run`:** use the helpers `path grep edit tree parts bounds count each RS SS SSS f`. Return a short text: `local o={} ... o[#o+1]=f("%s %d",n,c) ... return table.concat(o,"\n")`.
 - **Game modules in Play:** `test` server and client code runs inside the game, so `mod(SSS.Services.ShopService)` is the live module and `me` is the player.
+- **A script failed or needs one change:** `run {"fix":[["old text","new text"]]}` (or `test {"fix":...}`) runs the last one again with only that changed. Never send the whole script twice.
 - **The same Luau a second time:** `save_as` once, then `use`.
 - **An answer names what it did.** `swap`, `edit`, `item` and `model` report every change and problem; that report is the check.
 

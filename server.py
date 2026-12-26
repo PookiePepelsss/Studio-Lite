@@ -212,12 +212,62 @@ def tool_schema(arguments):
 
 
 SID = {"type": "string", "description": "Only when several Studios are open; every tool then stays on it."}
+SCRIPTS = ("code", "server", "client")
+sent = {}
+
+
+def patched(arguments, fix):
+    """The arguments with every [old, new] pair applied, or which pair does not fit and how often its text was found."""
+    arguments = dict(arguments)
+    for number, (old, new) in enumerate(fix, start=1):
+        found = {key: arguments[key].count(old) for key in SCRIPTS if isinstance(arguments.get(key), str)}
+        if sum(found.values()) != 1:
+            return None, (number, sum(found.values()))
+        key = next(key for key, times in found.items() if times)
+        arguments[key] = arguments[key].replace(old, new)
+    return arguments, None
+
+
+def refit(name, arguments):
+    """Turns fix=[[old, new], ...] into the script sent before with only those texts changed; other arguments stay unless given again."""
+    fix, rest = arguments.get("fix"), {key: value for key, value in arguments.items() if key != "fix"}
+    if fix is None:
+        return rest
+    if not isinstance(fix, list) or not fix or not all(isinstance(pair, list) and len(pair) == 2 and all(isinstance(text, str) for text in pair) and pair[0] for pair in fix):
+        raise RuntimeError('fix takes pairs: [["old text","new text"],...]')
+    if any(rest.get(key) for key in SCRIPTS):
+        raise RuntimeError("send the whole script or fix, not both")
+    if not sent.get(name):
+        raise RuntimeError(f"no {name} script was sent before in this chat; send the whole script")
+    best = (0, 0)
+    for earlier in reversed(sent[name]):
+        ready, miss = patched({**earlier, **rest}, fix)
+        if ready:
+            return ready
+        best = max(best, miss)
+    number, times = best
+    raise RuntimeError(f"fix {number}: {fix[number - 1][0][:80]!r} " + (f"is there {times} times, add text around it" if times else "is not in the last scripts") + ". Nothing ran.")
+
+
+def fixable(name, handler):
+    def handle(arguments):
+        arguments = refit(name, arguments)
+        if not any(arguments.get(key) for key in SCRIPTS) and name == "run":
+            return text_result("run needs code, or fix to change the last script", True)
+        if any(arguments.get(key) for key in SCRIPTS):
+            sent[name] = sent.get(name, [])[-9:] + [arguments]
+        return handler(arguments)
+
+    return handle
+
+
 S = {"type": "string"}
 I = {"type": "integer"}
 B = {"type": "boolean"}
 N = {"type": "number"}
 A = {"type": "array", "items": {"type": "number"}}
 SA = {"type": "array", "items": {"type": "string"}}
+PAIRS = {"type": "array", "items": {"type": "array"}}
 
 
 def tool(name, description, properties, required=()):
@@ -231,34 +281,34 @@ def tool(name, description, properties, required=()):
 
 TOOLS = [
     tool("run", (
-        "Run Luau in Studio; every returned value is shown, long answers go to a file. Helpers: path(\"A.B\") src(s) lines(s,a,b) outline(s) body(s,fn) grep(text,{lua,root,limit}) "
+        "Run Luau in Studio; returned values are shown, long ones go to a file. Helpers: path(\"A.B\") src(s) lines(s,a,b) outline(s) body(s,fn) grep(text,{lua,root,limit}) "
         "edit(s,{{old,new},...}) (exact, checked, undoable) tree(i,depth) parts(i) bounds(m) count(i,class) each(root,class,fn) rec(name,fn) hash j RS SS SSS SP V3 f=string.format. s = Instance or path. "
-        "save_as/use: keep and reuse code by name. live=true (Play; Server or Client): runs inside the game itself, so mod(path) is the module the game uses; "
-        "watch(path,fn) logs each call with arguments, results, time and caller, seen() reads the log, unwatch(); me = the player."
-    ), {"code": S, "live": B, "datamodel": {"type": "string", "enum": ["Edit", "Server", "Client"]}, "use": SA, "save_as": S, "full": B, "timeout": N, "max_chars": I}, ["code"]),
+        "fix=[[old,new],...] instead of code: the last script again with those texts changed. save_as/use: keep code by name. live=true (Play; Server or Client): runs inside the game, mod(path) = the game's own module; "
+        "watch(path,fn) logs each call (arguments, results, time, caller), seen() reads it, unwatch(); me = the player."
+    ), {"code": S, "live": B, "datamodel": {"type": "string", "enum": ["Edit", "Server", "Client"]}, "use": SA, "save_as": S, "full": B, "timeout": N, "max_chars": I, "fix": PAIRS}),
     tool("read", (
-        "Read parts of several scripts in one call. items: \"?word word\" (the code about a topic in all scripts, best first), \"Script\" (list of functions), \"Script.fn\", \"Script:120-180\", \"Script~text\" (lines with it). "
-        "Script = name or path ending. Lines shown in the last 45 min are skipped; again=true shows them."
+        "Parts of several scripts in one call. items: \"?word word\" (code about a topic, best first), \"Script\" (list of functions), \"Script.fn\", \"Script:120-180\", \"Script~text\" (lines with it). "
+        "Script = name or path ending. Lines shown in the last 45 min are left out unless again=true."
     ), {"items": SA, "again": B, "max_chars": I}, ["items"]),
-    tool("steps", "Several tools in order in one call: [{tool:\"run\",code:...},{tool:\"wait\",seconds:2},...]. Stops at an error unless go_on=true; quiet=true hides a step's text.",
+    tool("steps", "Several tools, in order: [{tool:\"run\",code:...},{tool:\"wait\",seconds:2},...]. Stops at an error unless go_on; quiet hides a step's text.",
          {"steps": {"type": "array", "items": {"type": "object"}}}, ["steps"]),
     tool("play", "Start or stop Play.", {"start": B}, ["start"]),
-    tool("test", "Play test in one call: start, run server/client Luau (mod(path) = the game's module), press (as press), wait `after` s (until=Luau condition on the server instead of wait), take shots (as shot views), new console lines, stop (keep_playing=true: stay). save=Name: throwaway save, deleted at the end.",
-         {"server": S, "client": S, "press": SA, "save": S, "wait": N, "until": S, "after": N, "shots": {"type": "array", "items": A}, "filter": S, "errors_only": B, "keep_playing": B, "take_over": B}),
-    tool("console", "Output new since the last read (all=true: everything).", {"filter": S, "errors_only": B, "last": I, "all": B, "keep_stack": B}),
-    tool("profile", "Slowest functions during Play, ms per second.", {"seconds": N, "side": {"type": "string", "enum": ["Server", "Client"]}, "filter": S, "top": I}),
+    tool("test", "Play test: start, run server/client Luau (mod, me as in run live), press, wait `after` s (until=Luau condition on the server instead of wait), shots (as shot views), new console lines, stop (keep_playing=true: stay). save=Name: throwaway save, deleted at the end. fix: as in run.",
+         {"server": S, "client": S, "press": SA, "save": S, "wait": N, "until": S, "after": N, "shots": {"type": "array", "items": A}, "filter": S, "errors_only": B, "keep_playing": B, "take_over": B, "fix": PAIRS}),
+    tool("console", "New output since the last read (all=true: all).", {"filter": S, "errors_only": B, "last": I, "all": B, "keep_stack": B}),
+    tool("profile", "Slowest functions in Play, ms per second.", {"seconds": N, "side": {"type": "string", "enum": ["Server", "Client"]}, "filter": S, "top": I}),
     tool("press", "Mouse and keys in Play: do=[\"click 900 450\",\"click Buy\" (button by text or Name, \"Buy #2\"),\"down x y\",\"up x y\",\"right x y\",\"wait 0.7\",\"key E\",\"hold W 1.5\",\"type hi\"].", {"do": SA}, ["do"]),
     tool("shot", (
         "Picture of Studio. around=path: that object from 3 sides. views=[[cam xyz, target xyz],...] in one sheet (me=true: relative to the player). "
         "crop fractions. changed=true: only what changed. anim=id + times=[s]: that animation on the player (Play)."
     ), {"around": S, "views": {"type": "array", "items": A}, "me": B, "changed": B, "anim": S, "times": A, "width": I, "crop": A}),
-    tool("compare", "Labelled picture sheet of several objects (paths; path@90 turns it). pairs=[[old,new]]: side by side plus a close-up where they differ. angles: corner front back left right top below behind. same_size=false: real proportions.",
+    tool("compare", "Picture sheet of objects (paths; path@90 turns it). pairs=[[old,new]]: side by side, close-up of differences. angles: corner front back left right top below behind. same_size=false: real proportions.",
          {"items": SA, "pairs": {"type": "array", "items": SA}, "angles": SA, "same_size": B, "width": I, "file": S}),
     tool("search", "Search all scripts.", {"pattern": S, "regex": B, "case": B, "within": S, "limit": I}, ["pattern"]),
-    tool("check", "Check scripts edited this session, or paths/root: compile, strict, old APIs, unknown names, GUI allow list.", {"paths": SA, "root": S}),
+    tool("check", "Check scripts edited this session, or paths/root: compile, strict, old APIs, unknown names, GUI list.", {"paths": SA, "root": S}),
     tool("skill", "studio-lite: which call does which job, read first. Roblox Luau: programming, reviewer, testing, economy, networking, profiler, migration, crossserver (name=roblox-luau-...; file for a reference).",
          {"name": S, "file": S}),
-    tool("call", "Rarer tools by name: item (place, sit, hold, break test), model (preview, upload, swap), save, undo, changes, uses, swap, push, sync, export, upload, optimize, import_model, stats, and every StudioMCP tool (open_cloud_invoke...). See schema first.",
+    tool("call", "Rarer tools by name: item (place, sit, hold, break test), model (preview, upload, swap), save, undo, changes, uses, swap, push, sync, export, upload, optimize, import_model, stats, every StudioMCP tool. See schema first.",
          {"name": S, "arguments": {"type": "object"}, "max_chars": I}, ["name"]),
     tool("schema", "What a tool of call does and takes.", {"name": S}, ["name"]),
 ]
@@ -304,7 +354,7 @@ for entry in TOOLS:
         entry["inputSchema"]["properties"].pop("studio_id", None)
 
 HANDLERS = {
-    "run": tool_run,
+    "run": fixable("run", tool_run),
     "read": reader.tool_read,
     "save": tool_save,
     "steps": tool_steps,
@@ -319,7 +369,7 @@ HANDLERS = {
     "item": itemtest.tool_item,
     "swap": jobs.tool_swap,
     "push": extras.tool_push,
-    "test": features.tool_test,
+    "test": fixable("test", features.tool_test),
     "check": features.tool_check,
     "changes": history.tool_changes,
     "undo": history.tool_undo,

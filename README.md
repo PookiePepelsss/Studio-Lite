@@ -25,6 +25,13 @@ Measured over 1.5 million tokens in generated test places, by a [script](docs/be
 follows the [Studio Lite skill](skills/studio-lite/SKILL.md). Loading the skill is counted. In one long real session it saved about
 half. The tools themselves take longer (36 against 24 seconds per round), because every script edit is checked.
 
+## How it works
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/architecture-dark.svg">
+  <img alt="The AI agent sends one call to Studio Lite. Studio Lite makes the small calls to Roblox's StudioMCP.exe, which drives Roblox Studio, and sends back a short answer. Script copies, undo copies and long answers stay in ~/.studio-lite on your PC." src="docs/images/architecture-light.svg" width="760">
+</picture>
+
 ## Install
 
 You need Windows, Roblox Studio and Python 3.10 or newer.
